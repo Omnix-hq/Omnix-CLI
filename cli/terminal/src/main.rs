@@ -4,8 +4,8 @@ use std::{
     env,
     io::{self, BufRead, BufReader, BufWriter, IsTerminal, Write},
     path::PathBuf,
-    process::{Child, ChildStdin, Command as ProcessCommand, Stdio},
-    sync::mpsc::{self, Receiver},
+    process::{Child, ChildStdin, ChildStdout, Command as ProcessCommand, ExitCode, Stdio},
+    sync::mpsc::{self, Receiver, RecvTimeoutError},
     thread,
     time::Duration,
 };
@@ -192,6 +192,8 @@ struct BridgeEvent {
     rows_truncated: bool,
 }
 
+const BRIDGE_STARTUP_TIMEOUT: Duration = Duration::from_secs(5);
+
 struct EngineBridge {
     child: Child,
     input: BufWriter<ChildStdin>,
@@ -229,32 +231,24 @@ impl EngineBridge {
         }
 
         let mut child = process.spawn()?;
-        let input = child.stdin.take().ok_or_else(|| {
-            io::Error::other("Could not open the local Python bridge input stream.")
-        })?;
-        let output = child.stdout.take().ok_or_else(|| {
-            io::Error::other("Could not open the local Python bridge output stream.")
-        })?;
-        let mut reader = BufReader::new(output);
-        let mut hello = String::new();
-        reader.read_line(&mut hello)?;
-        let ready: BridgeEvent = serde_json::from_str(&hello).map_err(io::Error::other)?;
-        if ready.version != 1 || ready.event != "ready" {
-            return Err(io::Error::other(
-                "The local Python bridge returned an invalid handshake.",
-            ));
-        }
-
-        let (sender, events) = mpsc::channel();
-        thread::spawn(move || {
-            for line in reader.lines().map_while(Result::ok) {
-                if let Ok(event) = serde_json::from_str::<BridgeEvent>(&line) {
-                    if sender.send(event).is_err() {
-                        break;
-                    }
-                }
+        let startup = (|| {
+            let input = child.stdin.take().ok_or_else(|| {
+                io::Error::other("Could not open the local Python bridge input stream.")
+            })?;
+            let output = child.stdout.take().ok_or_else(|| {
+                io::Error::other("Could not open the local Python bridge output stream.")
+            })?;
+            let (ready, events) = start_bridge_reader(output, BRIDGE_STARTUP_TIMEOUT)?;
+            Ok((input, ready, events))
+        })();
+        let (input, ready, events) = match startup {
+            Ok(startup) => startup,
+            Err(error) => {
+                let _ = child.kill();
+                child.wait()?;
+                return Err(error);
             }
-        });
+        };
 
         Ok(Self {
             child,
@@ -325,6 +319,65 @@ impl EngineBridge {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+}
+
+fn start_bridge_reader(
+    output: ChildStdout,
+    timeout: Duration,
+) -> io::Result<(BridgeEvent, Receiver<BridgeEvent>)> {
+    let (ready_sender, startup) = mpsc::channel();
+    let (sender, events) = mpsc::channel();
+    thread::Builder::new().spawn(move || {
+        let mut reader = BufReader::new(output);
+        let ready = read_bridge_ready(&mut reader);
+        let valid = ready.is_ok();
+        if ready_sender.send(ready).is_err() || !valid {
+            return;
+        }
+        // Use the same buffer so events received alongside the handshake are retained.
+        for line in reader.lines().map_while(Result::ok) {
+            if let Ok(event) = serde_json::from_str::<BridgeEvent>(&line) {
+                if sender.send(event).is_err() {
+                    break;
+                }
+            }
+        }
+    })?;
+
+    let ready = startup
+        .recv_timeout(timeout)
+        .map_err(|error| match error {
+            RecvTimeoutError::Timeout => io::Error::new(
+                io::ErrorKind::TimedOut,
+                "Python engine startup timed out. Check OMNIX_PYTHON and retry.",
+            ),
+            RecvTimeoutError::Disconnected => {
+                io::Error::other("Python engine startup stopped. Check OMNIX_PYTHON and retry.")
+            }
+        })??;
+    Ok((ready, events))
+}
+
+fn read_bridge_ready(reader: &mut impl BufRead) -> io::Result<BridgeEvent> {
+    let mut hello = String::new();
+    if reader.read_line(&mut hello).map_err(|_| {
+        io::Error::other("Could not read Python engine startup. Check OMNIX_PYTHON and retry.")
+    })? == 0
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "Python engine exited before startup completed. Check OMNIX_PYTHON and retry.",
+        ));
+    }
+    serde_json::from_str::<BridgeEvent>(&hello)
+        .ok()
+        .filter(|event| event.version == 1 && event.event == "ready")
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Python engine returned an invalid startup handshake. Check OMNIX_PYTHON.",
+            )
+        })
 }
 
 fn bridge_request_type(text: &str) -> &'static str {
@@ -656,14 +709,12 @@ impl App {
             (KeyCode::Tab, _) if self.palette_open => self.insert_selected_command(),
             (KeyCode::Up, _) if self.palette_open => {
                 self.selected_command = self.selected_command.saturating_sub(1);
-                self.keep_selection_visible();
             }
             (KeyCode::Down, _) if self.palette_open => {
                 let last = filtered_commands(&self.input, &self.commands)
                     .len()
                     .saturating_sub(1);
                 self.selected_command = (self.selected_command + 1).min(last);
-                self.keep_selection_visible();
             }
             (KeyCode::Up, _)
                 if !self.palette_open && self.focus == Focus::Composer && self.input.is_empty() =>
@@ -887,7 +938,6 @@ impl App {
         }
         self.selected_command = 0;
         self.palette_offset = 0;
-        self.keep_selection_visible();
     }
 
     fn insert_selected_command(&mut self) {
@@ -907,17 +957,6 @@ impl App {
         self.palette_open = false;
         self.selected_command = 0;
         self.palette_offset = 0;
-    }
-
-    fn keep_selection_visible(&mut self) {
-        let terminal_rows = terminal::size().map_or(24, |(_, rows)| rows);
-        let body_rows = terminal_rows.saturating_sub(10).min(24) as usize;
-        let visible_rows = body_rows.saturating_sub(2).max(1);
-        if self.selected_command < self.palette_offset {
-            self.palette_offset = self.selected_command;
-        } else if self.selected_command >= self.palette_offset + visible_rows {
-            self.palette_offset = self.selected_command + 1 - visible_rows;
-        }
     }
 
     fn grapheme_cursor(&self) -> GraphemeCursor {
@@ -1105,10 +1144,10 @@ impl Drop for TerminalSession {
     }
 }
 
-fn main() -> io::Result<()> {
+fn main() -> io::Result<ExitCode> {
     let mut args = env::args_os().skip(1).collect::<Vec<_>>();
     if should_run_engine_cli(&args) {
-        return run_engine_cli(&args);
+        return run_engine_cli(&args).map(|()| ExitCode::SUCCESS);
     }
     let explicit_tui = args.first().is_some_and(|argument| argument == "tui");
     if explicit_tui {
@@ -1118,15 +1157,20 @@ fn main() -> io::Result<()> {
         eprintln!("Error: {error}");
         std::process::exit(1);
     });
-    let Some((workspace, plain)) = parsed else {
-        return Ok(());
+    let Some(NativeOptions {
+        workspace,
+        plain,
+        fail_on_error,
+    }) = parsed
+    else {
+        return Ok(ExitCode::SUCCESS);
     };
     if plain {
-        return run_plain(workspace);
+        return run_plain(workspace, fail_on_error);
     }
     if !explicit_tui && !(io::stdin().is_terminal() && io::stdout().is_terminal()) {
         print_native_help();
-        return Ok(());
+        return Ok(ExitCode::SUCCESS);
     }
     let bridge = EngineBridge::spawn(&workspace);
     let mut session = TerminalSession::enter()?;
@@ -1188,14 +1232,12 @@ fn main() -> io::Result<()> {
                     match (mouse.kind, app.palette_open) {
                         (MouseEventKind::ScrollUp, true) => {
                             app.selected_command = app.selected_command.saturating_sub(1);
-                            app.keep_selection_visible();
                         }
                         (MouseEventKind::ScrollDown, true) => {
                             let last = filtered_commands(&app.input, &app.commands)
                                 .len()
                                 .saturating_sub(1);
                             app.selected_command = (app.selected_command + 1).min(last);
-                            app.keep_selection_visible();
                         }
                         (MouseEventKind::ScrollUp, false) => {
                             app.transcript_scroll = app.transcript_scroll.saturating_add(3);
@@ -1266,7 +1308,7 @@ fn main() -> io::Result<()> {
             terminal.draw(|frame| draw(frame, &mut app))?;
         }
     }
-    Ok(())
+    Ok(ExitCode::SUCCESS)
 }
 
 fn should_run_engine_cli(args: &[std::ffi::OsString]) -> bool {
@@ -1282,7 +1324,7 @@ fn should_run_engine_cli(args: &[std::ffi::OsString]) -> bool {
     let mut index = 0;
     while index < args.len() {
         match args[index].to_str() {
-            Some("--plain") => index += 1,
+            Some("--plain" | "--fail-on-error") => index += 1,
             Some("--workspace" | "-w") if index + 1 < args.len() => index += 2,
             Some(value) if value.starts_with("--workspace=") => index += 1,
             _ => return true,
@@ -1293,14 +1335,22 @@ fn should_run_engine_cli(args: &[std::ffi::OsString]) -> bool {
 
 fn print_native_help() {
     println!(
-        "Omnix CLI\n\nUsage: omnix [--workspace PATH] [--plain]\n       omnix <command> [arguments]\n\nOptions:\n  -w, --workspace PATH  Project workspace (defaults to the current directory)\n  --plain               Use linear, unstyled output\n  -h, --help            Show command help"
+        "Omnix CLI\n\nUsage: omnix [--workspace PATH] [--plain [--fail-on-error]]\n       omnix <command> [arguments]\n\nOptions:\n  -w, --workspace PATH  Project workspace (defaults to the current directory)\n  --plain               Use linear, unstyled output\n  --fail-on-error       Stop on the first failed request in plain mode\n  -h, --help            Show command help"
     );
 }
 
-fn parse_args(args: Vec<std::ffi::OsString>) -> io::Result<Option<(PathBuf, bool)>> {
+#[derive(Debug)]
+struct NativeOptions {
+    workspace: PathBuf,
+    plain: bool,
+    fail_on_error: bool,
+}
+
+fn parse_args(args: Vec<std::ffi::OsString>) -> io::Result<Option<NativeOptions>> {
     let mut args = args.into_iter();
     let mut workspace = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let mut plain = env::var("TERM").is_ok_and(|term| term == "dumb");
+    let mut fail_on_error = false;
     while let Some(arg) = args.next() {
         if arg == "--help" || arg == "-h" {
             print_native_help();
@@ -1308,6 +1358,10 @@ fn parse_args(args: Vec<std::ffi::OsString>) -> io::Result<Option<(PathBuf, bool
         }
         if arg == "--plain" {
             plain = true;
+            continue;
+        }
+        if arg == "--fail-on-error" {
+            fail_on_error = true;
             continue;
         }
         if arg == "--workspace" || arg == "-w" {
@@ -1326,6 +1380,12 @@ fn parse_args(args: Vec<std::ffi::OsString>) -> io::Result<Option<(PathBuf, bool
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             format!("Unknown argument: {}", arg.to_string_lossy()),
+        ));
+    }
+    if fail_on_error && !plain {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "--fail-on-error requires plain mode (--plain or TERM=dumb)",
         ));
     }
     let supplied_workspace = workspace.clone();
@@ -1347,7 +1407,11 @@ fn parse_args(args: Vec<std::ffi::OsString>) -> io::Result<Option<(PathBuf, bool
             ),
         ));
     }
-    Ok(Some((workspace, plain)))
+    Ok(Some(NativeOptions {
+        workspace,
+        plain,
+        fail_on_error,
+    }))
 }
 
 fn run_engine_cli(args: &[std::ffi::OsString]) -> io::Result<()> {
@@ -1386,7 +1450,7 @@ fn engine_python() -> PathBuf {
     }
 }
 
-fn run_plain(workspace: PathBuf) -> io::Result<()> {
+fn run_plain(workspace: PathBuf, fail_on_error: bool) -> io::Result<ExitCode> {
     let mut bridge = EngineBridge::spawn(&workspace)?;
     let mut patches = Vec::new();
     println!("Omnix CLI · {}", workspace.display());
@@ -1442,7 +1506,7 @@ fn run_plain(workspace: PathBuf) -> io::Result<()> {
             println!("You  {input}\n\nMaster");
         }
         io::stdout().flush()?;
-        loop {
+        let succeeded = loop {
             let event = bridge
                 .events
                 .recv()
@@ -1474,7 +1538,7 @@ fn run_plain(workspace: PathBuf) -> io::Result<()> {
                         println!("{}", clean_terminal_text(&message));
                     }
                     patches.clear();
-                    break;
+                    break true;
                 }
                 "handoff" => {
                     let status = run_handoff(&event.argv, &workspace)?;
@@ -1482,24 +1546,25 @@ fn run_plain(workspace: PathBuf) -> io::Result<()> {
                         "Interactive command exited with status {}.",
                         status.code().unwrap_or(1)
                     );
-                    break;
+                    break status.success();
                 }
                 "complete" => {
-                    println!(
-                        "\nCommand exited with status {}.",
-                        event.exit_code.unwrap_or_default()
-                    );
-                    break;
+                    let status = event.exit_code.unwrap_or_default();
+                    println!("\nCommand exited with status {status}.");
+                    break status == 0;
                 }
                 "error" => {
                     println!("\nError · {}", event.message.unwrap_or_default());
-                    break;
+                    break false;
                 }
                 _ => {}
             }
+        };
+        if fail_on_error && !succeeded {
+            return Ok(ExitCode::FAILURE);
         }
     }
-    Ok(())
+    Ok(ExitCode::SUCCESS)
 }
 
 fn run_handoff(argv: &[String], workspace: &PathBuf) -> io::Result<std::process::ExitStatus> {
@@ -1663,15 +1728,7 @@ fn draw_activity(frame: &mut Frame<'_>, area: Rect, app: &App, palette: &Palette
 
 fn draw_body(frame: &mut Frame<'_>, area: Rect, app: &mut App, palette: &Palette) {
     if app.palette_open {
-        draw_command_palette(
-            frame,
-            area,
-            &app.input,
-            &app.commands,
-            app.selected_command,
-            app.palette_offset,
-            palette,
-        );
+        draw_command_palette(frame, area, app, palette);
     } else {
         if app.welcome {
             draw_welcome(frame, area, app, palette);
@@ -1894,36 +1951,21 @@ fn draw_welcome(frame: &mut Frame<'_>, area: Rect, app: &App, palette: &Palette)
     );
 }
 
-fn draw_command_palette(
-    frame: &mut Frame<'_>,
-    area: Rect,
-    query: &str,
-    commands: &[Command],
-    selected: usize,
-    offset: usize,
-    palette: &Palette,
-) {
-    let filtered = filtered_commands(query, commands);
-    if area.height < 2 || area.width < 12 {
+fn draw_command_palette(frame: &mut Frame<'_>, area: Rect, app: &mut App, palette: &Palette) {
+    if area.height < 3 || area.width < 12 {
         return;
     }
+    let filtered = filtered_commands(&app.input, &app.commands);
     let empty = filtered.is_empty();
-    let content_rows = if empty {
-        2
-    } else {
-        filtered
-            .len()
-            .min(8)
-            .min(area.height.saturating_sub(2) as usize)
-    };
-    let panel_height = (content_rows as u16 + 2).min(area.height);
+    let visible_count = filtered.len().min(8).min(usize::from(area.height - 2));
+    let content_rows = if empty { 2 } else { visible_count as u16 };
+    let panel_height = (content_rows + 2).min(area.height);
     let panel = Rect {
         x: area.x,
         y: area.bottom().saturating_sub(panel_height),
         width: area.width,
         height: panel_height,
     };
-    let visible_count = filtered.len().min(panel.height.saturating_sub(2) as usize);
     let width = panel.width;
     let inner_width = width as usize;
     let command_width = filtered
@@ -1937,12 +1979,18 @@ fn draw_command_palette(
     let source_width = if show_source { 5 } else { 0 };
     let description_width = inner_width.saturating_sub(command_width + source_width + 4);
     frame.render_widget(Clear, panel);
-    let first = offset.min(filtered.len());
-    let last = (first + visible_count).min(filtered.len());
+    // Use the same row count for scrolling and drawing, including after a resize.
+    let selected = app.selected_command.min(filtered.len().saturating_sub(1));
+    let min_offset = selected.saturating_sub(visible_count.saturating_sub(1));
+    let max_offset = selected.min(filtered.len() - visible_count);
+    let first = app.palette_offset.clamp(min_offset, max_offset);
+    let last = first + visible_count;
+    app.selected_command = selected;
+    app.palette_offset = first;
     let header = if empty {
         format!(
             "Commands · no matches · {} CLI actions",
-            commands
+            app.commands
                 .iter()
                 .filter(|command| command.source_backed)
                 .count()
@@ -2354,6 +2402,47 @@ mod tests {
     }
 
     #[test]
+    fn catalog_scrolls_to_the_selected_command_at_each_height() {
+        let mut app = App {
+            commands: (0..16)
+                .map(|index| Command {
+                    name: format!("/fixture{index:02}"),
+                    description: "Local fixture command".into(),
+                    source_backed: false,
+                })
+                .collect(),
+            ..App::default()
+        };
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        app.handle_key(KeyCode::Char('/'), KeyModifiers::NONE);
+
+        for _ in 0..8 {
+            app.handle_key(KeyCode::Down, KeyModifiers::NONE);
+        }
+        assert!(render_screen(&mut terminal, &mut app).contains("› /fixture08"));
+
+        terminal.backend_mut().resize(60, 16);
+        assert!(render_screen(&mut terminal, &mut app).contains("› /fixture08"));
+
+        for _ in 0..7 {
+            app.handle_key(KeyCode::Down, KeyModifiers::NONE);
+        }
+        assert!(render_screen(&mut terminal, &mut app).contains("› /fixture15"));
+
+        terminal.backend_mut().resize(80, 24);
+        let expanded = render_screen(&mut terminal, &mut app);
+        assert!(expanded.contains("Commands · 9–16 of 16"));
+        assert!(expanded.contains("› /fixture15"));
+
+        for _ in 0..9 {
+            app.handle_key(KeyCode::Up, KeyModifiers::NONE);
+        }
+        assert!(render_screen(&mut terminal, &mut app).contains("› /fixture06"));
+        assert_eq!(app.handle_key(KeyCode::Enter, KeyModifiers::NONE), None);
+        assert_eq!(app.input, "/fixture06 ");
+    }
+
+    #[test]
     fn keyboard_enhancements_follow_the_platform_backend() {
         let mut output = Vec::new();
         set_keyboard_enhancements(&mut output, true).unwrap();
@@ -2527,6 +2616,21 @@ mod tests {
         assert_eq!(bridge_request_type("/logout"), "run");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn bridge_reader_times_out_with_a_short_startup_deadline() {
+        let mut child = ProcessCommand::new("sh")
+            .args(["-c", "read request"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let result = start_bridge_reader(child.stdout.take().unwrap(), Duration::from_millis(20));
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert_eq!(result.err().unwrap().kind(), io::ErrorKind::TimedOut);
+    }
+
     #[test]
     fn unified_entry_routes_tui_and_flags_to_rust_and_commands_to_python() {
         let args = |items: &[&str]| {
@@ -2538,6 +2642,10 @@ mod tests {
         assert!(!should_run_engine_cli(&args(&[])));
         assert!(!should_run_engine_cli(&args(&["--workspace", "."])));
         assert!(!should_run_engine_cli(&args(&["tui", "--plain"])));
+        assert!(!should_run_engine_cli(&args(&[
+            "--plain",
+            "--fail-on-error"
+        ])));
         assert!(should_run_engine_cli(&args(&[
             "--workspace",
             ".",
@@ -2578,6 +2686,6 @@ mod tests {
             .unwrap()
             .unwrap();
 
-        assert_eq!(parsed.0, path.canonicalize().unwrap());
+        assert_eq!(parsed.workspace, path.canonicalize().unwrap());
     }
 }
