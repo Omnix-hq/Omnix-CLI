@@ -103,8 +103,8 @@ omnix --workspace "my app"
 
 `pwd` stays in the parent directory while Omnix reads `"my app/.project/"` with
 no provider keys required. Confirm it opened the intended workspace by checking
-the `Project Name` in `omnix blueprint`, the project summary in `omnix memory`,
-or the project details and workspace path in the terminal header and `/context`.
+the `Project Name` in `omnix blueprint` or the project details and workspace
+path in the terminal header and `/context`.
 You do not need to run `omnix init` again to open an existing workspace; if you
 are considering reinitializing one, read
 [the workspace reset guide](docs/reset-workspace.md) first.
