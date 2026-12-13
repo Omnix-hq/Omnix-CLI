@@ -1,7 +1,7 @@
 # Contributing to Omnix
 
 Review the [Code of Conduct](CODE_OF_CONDUCT.md) and use the
-[issue tracker](https://github.com/bibek200620/Omnix-CLI/issues) for bugs and ideas.
+[issue tracker](https://github.com/Omnix-hq/Omnix-CLI/issues) for bugs and ideas.
 For vulnerabilities, follow the [security policy](SECURITY.md).
 
 ## Find your area
@@ -67,7 +67,7 @@ Also inspect every relative Markdown link from the file that contains it, and co
 
 ### Pick a follow-up issue
 
-Start with the project overviews in [#1](https://github.com/bibek200620/Omnix-CLI/issues/1) and [#25](https://github.com/bibek200620/Omnix-CLI/issues/25). If you want a terminal-focused task, review [#63](https://github.com/bibek200620/Omnix-CLI/issues/63) and its related [#62](https://github.com/bibek200620/Omnix-CLI/issues/62). For workspace-path work, read [#67](https://github.com/bibek200620/Omnix-CLI/issues/67) alongside [#66](https://github.com/bibek200620/Omnix-CLI/issues/66) so the related behaviour stays consistent.
+Start with the project overviews in [#1](https://github.com/Omnix-hq/Omnix-CLI/issues/1) and [#25](https://github.com/Omnix-hq/Omnix-CLI/issues/25). If you want a terminal-focused task, review [#63](https://github.com/Omnix-hq/Omnix-CLI/issues/63) and its related [#62](https://github.com/Omnix-hq/Omnix-CLI/issues/62). For workspace-path work, read [#67](https://github.com/Omnix-hq/Omnix-CLI/issues/67) alongside [#66](https://github.com/Omnix-hq/Omnix-CLI/issues/66) so the related behaviour stays consistent.
 
 After your first PR, ask for a focused review of the next issue's proposed approach if you are unsure how it fits the existing design.
 On Linux and macOS, build the native executable to run the pseudo-terminal
@@ -92,13 +92,16 @@ GitHub automatically requests a review from the maintainer when the PR is ready
 for review. Contributor PRs require one approving review before merge. Address
 review feedback and check the results of any GitHub Actions runs on your PR.
 
-The CLI package workflow runs the Linux smoke test on pull requests. It runs
-both Linux and macOS smoke tests on matching updates to `main` and on manual
-runs. The release workflow also verifies both native packages before upload.
+The CLI package workflow exercises the native terminal on Linux and macOS on
+pull requests, including command execution and recovery after Ctrl+C. Failed
+terminal tests show recent screen snapshots in the pytest output. Full package
+smoke tests run on Linux for pull requests and on both platforms for matching
+updates to `main` and manual runs. The release workflow verifies both native
+packages before upload.
 
 ## Contributor credits
 
-The [contributor credits](https://github.com/bibek200620/Omnix-CLI/blob/contributor-credits/CONTRIBUTORS.md)
+The [contributor credits](https://github.com/Omnix-hq/Omnix-CLI/blob/contributor-credits/CONTRIBUTORS.md)
 thank contributors for their first and later merged PRs and show each person's
 total. The workflow recounts PRs merged into `main`, excluding the designated
 maintainer accounts, bots, and earlier automated credit updates.
