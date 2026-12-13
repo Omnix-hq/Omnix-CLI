@@ -4,7 +4,7 @@ use std::{
     env,
     io::{self, BufRead, BufReader, BufWriter, IsTerminal, Write},
     path::PathBuf,
-    process::{Child, ChildStdin, ChildStdout, Command as ProcessCommand, Stdio},
+    process::{Child, ChildStdin, ChildStdout, Command as ProcessCommand, ExitCode, Stdio},
     sync::mpsc::{self, Receiver, RecvTimeoutError},
     thread,
     time::Duration,
@@ -1121,10 +1121,10 @@ impl Drop for TerminalSession {
     }
 }
 
-fn main() -> io::Result<()> {
+fn main() -> io::Result<ExitCode> {
     let mut args = env::args_os().skip(1).collect::<Vec<_>>();
     if should_run_engine_cli(&args) {
-        return run_engine_cli(&args);
+        return run_engine_cli(&args).map(|()| ExitCode::SUCCESS);
     }
     let explicit_tui = args.first().is_some_and(|argument| argument == "tui");
     if explicit_tui {
@@ -1134,15 +1134,20 @@ fn main() -> io::Result<()> {
         eprintln!("Error: {error}");
         std::process::exit(1);
     });
-    let Some((workspace, plain)) = parsed else {
-        return Ok(());
+    let Some(NativeOptions {
+        workspace,
+        plain,
+        fail_on_error,
+    }) = parsed
+    else {
+        return Ok(ExitCode::SUCCESS);
     };
     if plain {
-        return run_plain(workspace);
+        return run_plain(workspace, fail_on_error);
     }
     if !explicit_tui && !(io::stdin().is_terminal() && io::stdout().is_terminal()) {
         print_native_help();
-        return Ok(());
+        return Ok(ExitCode::SUCCESS);
     }
     let bridge = EngineBridge::spawn(&workspace);
     let mut session = TerminalSession::enter()?;
@@ -1268,7 +1273,7 @@ fn main() -> io::Result<()> {
             terminal.draw(|frame| draw(frame, &mut app))?;
         }
     }
-    Ok(())
+    Ok(ExitCode::SUCCESS)
 }
 
 fn should_run_engine_cli(args: &[std::ffi::OsString]) -> bool {
@@ -1284,7 +1289,7 @@ fn should_run_engine_cli(args: &[std::ffi::OsString]) -> bool {
     let mut index = 0;
     while index < args.len() {
         match args[index].to_str() {
-            Some("--plain") => index += 1,
+            Some("--plain" | "--fail-on-error") => index += 1,
             Some("--workspace" | "-w") if index + 1 < args.len() => index += 2,
             Some(value) if value.starts_with("--workspace=") => index += 1,
             _ => return true,
@@ -1295,14 +1300,22 @@ fn should_run_engine_cli(args: &[std::ffi::OsString]) -> bool {
 
 fn print_native_help() {
     println!(
-        "Omnix CLI\n\nUsage: omnix [--workspace PATH] [--plain]\n       omnix <command> [arguments]\n\nOptions:\n  -w, --workspace PATH  Project workspace (defaults to the current directory)\n  --plain               Use linear, unstyled output\n  -h, --help            Show command help"
+        "Omnix CLI\n\nUsage: omnix [--workspace PATH] [--plain [--fail-on-error]]\n       omnix <command> [arguments]\n\nOptions:\n  -w, --workspace PATH  Project workspace (defaults to the current directory)\n  --plain               Use linear, unstyled output\n  --fail-on-error       Stop on the first failed request in plain mode\n  -h, --help            Show command help"
     );
 }
 
-fn parse_args(args: Vec<std::ffi::OsString>) -> io::Result<Option<(PathBuf, bool)>> {
+#[derive(Debug)]
+struct NativeOptions {
+    workspace: PathBuf,
+    plain: bool,
+    fail_on_error: bool,
+}
+
+fn parse_args(args: Vec<std::ffi::OsString>) -> io::Result<Option<NativeOptions>> {
     let mut args = args.into_iter();
     let mut workspace = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let mut plain = env::var("TERM").is_ok_and(|term| term == "dumb");
+    let mut fail_on_error = false;
     while let Some(arg) = args.next() {
         if arg == "--help" || arg == "-h" {
             print_native_help();
@@ -1310,6 +1323,10 @@ fn parse_args(args: Vec<std::ffi::OsString>) -> io::Result<Option<(PathBuf, bool
         }
         if arg == "--plain" {
             plain = true;
+            continue;
+        }
+        if arg == "--fail-on-error" {
+            fail_on_error = true;
             continue;
         }
         if arg == "--workspace" || arg == "-w" {
@@ -1328,6 +1345,12 @@ fn parse_args(args: Vec<std::ffi::OsString>) -> io::Result<Option<(PathBuf, bool
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             format!("Unknown argument: {}", arg.to_string_lossy()),
+        ));
+    }
+    if fail_on_error && !plain {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "--fail-on-error requires plain mode (--plain or TERM=dumb)",
         ));
     }
     let supplied_workspace = workspace.clone();
@@ -1349,7 +1372,11 @@ fn parse_args(args: Vec<std::ffi::OsString>) -> io::Result<Option<(PathBuf, bool
             ),
         ));
     }
-    Ok(Some((workspace, plain)))
+    Ok(Some(NativeOptions {
+        workspace,
+        plain,
+        fail_on_error,
+    }))
 }
 
 fn run_engine_cli(args: &[std::ffi::OsString]) -> io::Result<()> {
@@ -1388,7 +1415,7 @@ fn engine_python() -> PathBuf {
     }
 }
 
-fn run_plain(workspace: PathBuf) -> io::Result<()> {
+fn run_plain(workspace: PathBuf, fail_on_error: bool) -> io::Result<ExitCode> {
     let mut bridge = EngineBridge::spawn(&workspace)?;
     let mut patches = Vec::new();
     println!("Omnix CLI · {}", workspace.display());
@@ -1444,7 +1471,7 @@ fn run_plain(workspace: PathBuf) -> io::Result<()> {
             println!("You  {input}\n\nMaster");
         }
         io::stdout().flush()?;
-        loop {
+        let succeeded = loop {
             let event = bridge
                 .events
                 .recv()
@@ -1476,7 +1503,7 @@ fn run_plain(workspace: PathBuf) -> io::Result<()> {
                         println!("{}", clean_terminal_text(&message));
                     }
                     patches.clear();
-                    break;
+                    break true;
                 }
                 "handoff" => {
                     let status = run_handoff(&event.argv, &workspace)?;
@@ -1484,24 +1511,25 @@ fn run_plain(workspace: PathBuf) -> io::Result<()> {
                         "Interactive command exited with status {}.",
                         status.code().unwrap_or(1)
                     );
-                    break;
+                    break status.success();
                 }
                 "complete" => {
-                    println!(
-                        "\nCommand exited with status {}.",
-                        event.exit_code.unwrap_or_default()
-                    );
-                    break;
+                    let status = event.exit_code.unwrap_or_default();
+                    println!("\nCommand exited with status {status}.");
+                    break status == 0;
                 }
                 "error" => {
                     println!("\nError · {}", event.message.unwrap_or_default());
-                    break;
+                    break false;
                 }
                 _ => {}
             }
+        };
+        if fail_on_error && !succeeded {
+            return Ok(ExitCode::FAILURE);
         }
     }
-    Ok(())
+    Ok(ExitCode::SUCCESS)
 }
 
 fn run_handoff(argv: &[String], workspace: &PathBuf) -> io::Result<std::process::ExitStatus> {
@@ -2579,6 +2607,10 @@ mod tests {
         assert!(!should_run_engine_cli(&args(&[])));
         assert!(!should_run_engine_cli(&args(&["--workspace", "."])));
         assert!(!should_run_engine_cli(&args(&["tui", "--plain"])));
+        assert!(!should_run_engine_cli(&args(&[
+            "--plain",
+            "--fail-on-error"
+        ])));
         assert!(should_run_engine_cli(&args(&[
             "--workspace",
             ".",
@@ -2619,6 +2651,6 @@ mod tests {
             .unwrap()
             .unwrap();
 
-        assert_eq!(parsed.0, path.canonicalize().unwrap());
+        assert_eq!(parsed.workspace, path.canonicalize().unwrap());
     }
 }
