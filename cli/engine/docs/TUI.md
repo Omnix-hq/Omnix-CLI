@@ -23,7 +23,8 @@ interactive prompt; existing explicit commands and their JSON output remain supp
   a rail at 110 columns and a separate view at narrower widths.
 - The command catalog is anchored immediately above the composer, with at most eight
   suggestions visible. Longer results scroll with Up/Down, without leaving a gap
-  between the final suggestion and the input.
+  between the final suggestion and the input. The highlighted command
+  stays visible when the catalog scrolls or the terminal height changes.
 - The native frontend follows terminal colors and uses a blinking block cursor.
   `NO_COLOR` disables semantic colors. Set `OMNIX_ASCII=1` for the ASCII fallback.
   To use the Python frontend with a theme, run `omnix tui --theme blue`.
