@@ -7,7 +7,7 @@ the pull requests they authored that merged into `main`.
 
 | Contributor | Merged PRs |
 | --- | ---: |
-| Thanks again, [@nikhi20-900](https://github.com/nikhi20-900)! | 20 |
+| Thanks again, [@nikhi20-900](https://github.com/nikhi20-900)! | 21 |
 | Thanks again, [@ishkej](https://github.com/ishkej)! | 9 |
 | Thanks again, [@aaditya1305](https://github.com/aaditya1305)! | 3 |
 | Thanks again, [@yaswanth-15](https://github.com/yaswanth-15)! | 2 |
