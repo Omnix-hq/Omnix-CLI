@@ -3,11 +3,9 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from typing import TypeGuard, TypeVar, cast
+from typing import TypeGuard, cast
 
 from pydantic import BaseModel
-
-ModelT = TypeVar("ModelT", bound=BaseModel)
 
 from omnix_cli.schemas.blueprint import (
     ArchitectureNote,
@@ -89,7 +87,7 @@ def evolve_blueprint(
     return ProjectBlueprint.model_validate(payload)
 
 
-def _merge_model_lists(
+def _merge_model_lists[ModelT: BaseModel](
     existing_items: Sequence[ModelT],
     proposed_items: Sequence[ModelT],
     key_factory: Callable[[ModelT], str],
@@ -116,10 +114,7 @@ def _merge_model_lists(
     return merged_items
 
 
-def _merge_model(
-    existing: ModelT,
-    proposed: ModelT,
-) -> ModelT:
+def _merge_model[ModelT: BaseModel](existing: ModelT, proposed: ModelT) -> ModelT:
     existing_payload = cast(dict[str, object], existing.model_dump(mode="python"))
     proposed_payload = cast(dict[str, object], proposed.model_dump(mode="python"))
     merged_payload: dict[str, object] = dict(existing_payload)
