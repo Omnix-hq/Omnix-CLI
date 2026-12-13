@@ -107,7 +107,14 @@ def main() -> None:
     parser.add_argument("--wheel", type=Path, required=True)
     parser.add_argument("--requirements", type=Path, required=True)
     parser.add_argument("--target", required=True)
+    parser.add_argument(
+        "--output-dir",
+        type=Path,
+        help="Copy the verified archive and SHA256SUMS to a new directory",
+    )
     args = parser.parse_args()
+    if args.output_dir is not None and args.output_dir.exists():
+        parser.error("--output-dir must not exist")
 
     root = Path(__file__).resolve().parents[1]
     engine = root / "cli/engine"
@@ -123,8 +130,9 @@ def main() -> None:
             requirements=requirements,
             target=args.target,
         )
+        candidate_directory = temp / "candidate"
         candidate_release = stage_release(
-            temp / "candidate",
+            candidate_directory,
             binary=binary,
             wheel_dir=args.wheel.parent.resolve(),
             requirements=requirements,
@@ -133,11 +141,12 @@ def main() -> None:
 
         data_home = temp / "data"
         bin_dir = temp / "bin"
+        home = temp / "home"
+        home.mkdir()
+        runtime = data_home / "omnix"
         env = os.environ.copy()
         env.pop("OMNIX_HOME", None)
         env.pop("PYTHONPATH", None)
-        home = temp / "home"
-        home.mkdir()
         env.update(
             {
                 "HOME": str(home),
@@ -172,6 +181,9 @@ def main() -> None:
         (project / "notes.txt").write_text("Workspace content for the installer check.\n")
         before = snapshot_workspace(project)
 
+        blueprint_command = (str(installed), "blueprint", "--workspace", str(project), "--json")
+        blueprint_before = run(*blueprint_command, cwd=temp, env=env, capture=True)
+
         startup = subprocess.run(
             ["omnix"],
             input="",
@@ -185,11 +197,16 @@ def main() -> None:
         if "Omnix CLI" not in startup:
             raise RuntimeError("The installed TUI could not start the Python bridge.")
 
+        old_runtime_marker = runtime / "old-runtime-marker"
+        old_runtime_marker.touch()
         env["OMNIX_RELEASE_BASE_URL"] = candidate_release
         run("sh", str(installer), cwd=temp, env=env)
+        if old_runtime_marker.exists():
+            raise RuntimeError("The upgrade did not replace the previous runtime.")
         verify_version(version, cwd=temp, env=env)
-        if snapshot_workspace(project) != before:
-            raise RuntimeError("The upgrade changed workspace files.")
+        blueprint_after = run(*blueprint_command, cwd=temp, env=env, capture=True)
+        if snapshot_workspace(project) != before or blueprint_after != blueprint_before:
+            raise RuntimeError("The upgrade changed workspace files or project state.")
 
         failed_python = temp / "failed-python"
         failed_python.write_text(
@@ -215,12 +232,14 @@ def main() -> None:
             raise RuntimeError("The failed upgrade changed workspace files or left staging data.")
         print("Verified runtime and workspace after a failed venv setup.", flush=True)
 
-        runtime = data_home / "omnix"
         run("sh", str(runtime / "uninstall.sh"), cwd=temp, env=env)
         if installed.exists() or (bin_dir / "omnix.home").exists() or runtime.exists():
             raise RuntimeError("Uninstall did not remove the launcher and runtime.")
         if snapshot_workspace(project) != before:
             raise RuntimeError("Uninstall changed workspace files.")
+
+        if args.output_dir is not None:
+            shutil.copytree(candidate_directory, args.output_dir)
 
     print(f"Install, PATH, engine, upgrade and uninstall checks passed for {args.target}.")
 
