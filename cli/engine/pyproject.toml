@@ -30,7 +30,7 @@ dev = [
 ]
 
 [project.urls]
-Homepage = "https://www.omni-x.co.in/cli"
+Homepage = "https://omnix-cli.site"
 Repository = "https://github.com/Omnix-hq/Omnix-CLI"
 Issues = "https://github.com/Omnix-hq/Omnix-CLI/issues"
 
