@@ -66,3 +66,13 @@ def test_mismatched_release_tag_fails_with_versions(tmp_path: Path) -> None:
     assert "tag=v0.1.9" in result.stderr
     assert "Python engine=0.2.0" in result.stderr
     assert "native CLI=0.2.0" in result.stderr
+
+
+def test_empty_release_tag_fails(tmp_path: Path) -> None:
+    _write_manifests(tmp_path, "0.2.0", "0.2.0")
+
+    result = _run(tmp_path, "--release-tag", "")
+
+    assert result.returncode == 1
+    assert "tag=" in result.stderr
+    assert "expected v0.2.0" in result.stderr
