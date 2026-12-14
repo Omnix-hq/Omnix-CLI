@@ -50,7 +50,7 @@ def main() -> int:
         )
         return 1
 
-    if args.release_tag and args.release_tag != f"v{engine_version}":
+    if args.release_tag is not None and args.release_tag != f"v{engine_version}":
         print(
             "Release tag mismatch: "
             f"tag={args.release_tag}, Python engine={engine_version}, "
