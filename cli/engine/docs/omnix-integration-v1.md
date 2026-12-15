@@ -68,6 +68,21 @@ The command still returns local tasks in all three cases.
 
 After `omnix login` and `omnix link`, a workspace manager can connect GitHub from the workspace's GitHub issues page in Omnix Web. Use `omnix issues sync OWNER/REPOSITORY` to refresh its issues and `omnix issues list --repository OWNER/REPOSITORY` to see the synced records. Copy the displayed Issue ID into `omnix issues link ISSUE_ID --type task --target-id TASK_ID`. Decisions and initiatives are also supported. Sync and link require the device's `workspace:write` scope. For an older device credential, sign out and sign in again, then link the project.
 
+### Recover missing workspace write access or expired sessions
+
+An older device approved before `workspace:write` was requested can still read (`omnix issues list`) while write operations (`omnix issues sync`, `omnix issues link`, `omnix tasks publish`) fail, because previously approved devices retain their original scopes.
+
+Recover the device link without printing or logging credentials (tokens stay in the OS credential store):
+
+1. Run `omnix logout` from the project directory to revoke the old device token and remove it from the OS keyring.
+2. Run `omnix login` and approve the browser request so the renewed device receives `workspace:read`, `workspace:write`, `project:link`, and `sessions:execute`.
+3. Run `omnix link --workspace-id WORKSPACE_ID` (or `omnix link`) to rebind the workspace, then run `omnix status` to verify connectivity and link state without displaying secrets.
+
+How to tell the failure cases apart:
+
+- **Expired or revoked session:** When the access and refresh tokens expire or the device is revoked in Omnix Settings -> CLI Devices, the CLI prints ``Omnix login expired or was revoked. Run `omnix login` again.`` Run `omnix login` (no workspace manager action is required unless the device should stay revoked).
+- **Missing workspace permissions:** If re-logging in (`omnix logout` -> `omnix login` -> `omnix link`) succeeds and `omnix status` reports an active link, yet write commands still fail with a permission error, the account lacks workspace write permissions or the workspace's GitHub connection is not configured for that repository. Ask a **workspace manager** to check your workspace role/membership and connect the target repository on the workspace's GitHub settings page in Omnix Web.
+
 ### Test the issue commands locally
 
 Run from the repository root with Python 3.12+ and uv installed.
