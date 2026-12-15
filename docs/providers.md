@@ -54,8 +54,28 @@ omnix models --json
 `config` writes local model assignments. `models` displays those assignments,
 including the provider and model for each role; it does not fetch a provider's
 model catalog. Neither command contacts a provider or verifies credentials.
-Use the explicit `provider:model` form: setting only `role=model` does not
-configure a provider for an unconfigured role.
+Use the explicit `provider:model` form for unconfigured roles (setting only
+`role=model` does not assign a provider when none is configured yet).
+
+Explicit provider names are checked offline against the registered table and
+stored in lowercase, so mixed-case spelling succeeds while typos fail without
+modifying saved configuration; once a role already has a provider, `role=model`
+updates the model and retains that provider:
+
+```sh
+# Valid mixed-case provider spelling (normalized to lowercase "openai")
+omnix config --set "master=OpenAI:synthetic-model-v1"
+
+# Invalid provider name is rejected offline; prior configuration stays intact
+omnix config --set "master=opneai:synthetic-model-v1"
+
+# Model-only update retains the role's existing provider ("openai")
+omnix config --set "master=synthetic-model-v2"
+
+# Inspect the saved role assignments without contacting any provider
+omnix models
+omnix models --json
+```
 
 ## Verify a role
 
