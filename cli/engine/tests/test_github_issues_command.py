@@ -177,3 +177,20 @@ def test_issues_list_service_error_returns_nonzero_without_empty_hint(
     assert "Omnix service unavailable." in result.output
     assert "No synced issues." not in result.output
     assert "omnix issues sync OWNER/REPOSITORY" not in result.output
+
+
+def test_issues_help_distinguishes_github_number_and_omnix_issue_id(monkeypatch) -> None:
+    def fail_api(workspace: Path):
+        raise AssertionError("Help must not call the Omnix API client.")
+
+    monkeypatch.setattr(issues, "_api", fail_api)
+    result = CliRunner().invoke(app, ["issues", "--help"])
+
+    plain = re.sub(r"\x1b\[[0-9;]*m", "", result.output)
+    normalized = " ".join(plain.replace("│", " ").split())
+    assert result.exit_code == 0, result.output
+    assert "example/repo #42" in normalized
+    assert "11111111-2222-3333-4444-555555555555" in normalized
+    assert "not the GitHub #number" in normalized
+    assert "accepted by `omnix issues link`" in normalized
+    assert "--type task --target-id TASK_ID" in normalized
