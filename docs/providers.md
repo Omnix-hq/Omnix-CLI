@@ -100,8 +100,9 @@ provider, model, and provider response. Check another role by passing its name.
 3. Check the credential variable's spelling and that it is set in the shell
    that launches Omnix. Check `.env` in the current directory, even when using
    `--workspace`. Do not paste keys into issue reports.
-4. For an unknown provider, use a registered name from the table. Omnix accepts
-   the assignment locally before resolving the provider during a request.
+4. For an unknown provider (such as `opneai`), `omnix config --set` rejects the
+   name offline before saving and keeps the previous assignment intact. Use a
+   registered provider name from the table above.
 5. After local checks, use `ping` only when ready to send a request. For OpenAI
    HTTP 401 or 403, check `OPENAI_API_KEY` and its access to the assigned model.
    For HTTP 404, check the model ID in `omnix models` and the endpoint. For HTTP
