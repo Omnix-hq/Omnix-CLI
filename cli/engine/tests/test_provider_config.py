@@ -131,3 +131,18 @@ def test_models_command_reports_invalid_utf8_without_traceback(tmp_path: Path) -
     assert "Invalid UTF-8" in result.stderr
     assert "Traceback" not in result.stderr
     assert models_path.read_bytes() == invalid
+
+
+def test_reject_unknown_provider_without_partial_write(tmp_path: Path) -> None:
+    assert runner.invoke(app, ["init", "--workspace", str(tmp_path)]).exit_code == 0
+    args = ["config", "--workspace", str(tmp_path)]
+    assert runner.invoke(app, [*args, "--set", "master=OpenAI:original"]).exit_code == 0
+    path = tmp_path / ".project" / "models.json"
+    before = path.read_bytes()
+    result = runner.invoke(
+        app, [*args, "--set", "master=updated", "--set", "frontend=opneai:bad"]
+    )
+    assert result.exit_code == 1
+    assert "Unknown provider 'opneai'" in result.stderr
+    assert "openai" in result.stderr
+    assert path.read_bytes() == before

@@ -177,6 +177,19 @@ Run `omnix COMMAND --help` for flags and examples. The
 workspaces, GitHub issues, and publishing tasks and decisions.
 Scripts can use `omnix tasks --json` and check `web_tasks_status` for
 `fetched`, `skipped`, or `failed`.
+
+## GitHub issues in a linked workspace
+
+This source branch includes issue commands. Check availability with `omnix issues --help`. Run `omnix login` and `omnix link`, then have a workspace manager connect GitHub in Omnix. Replace the placeholders below with your repository and Omnix record IDs.
+
+```sh
+omnix issues sync OWNER/REPOSITORY
+omnix issues list --repository OWNER/REPOSITORY
+omnix issues link ISSUE_ID --type task --target-id TASK_ID
+```
+
+Use the synced issue ID from the list. Sync and link require `workspace:write`. See the [integration guide](cli/engine/docs/omnix-integration-v1.md) for device access and linking.
+
 If `omnix tasks` or `omnix decisions` reports malformed local records, the
 error names `.project/cli_records.json` and leaves it unchanged for recovery.
 If `omnix build` or `omnix builds` reports a history error, check the permissions
