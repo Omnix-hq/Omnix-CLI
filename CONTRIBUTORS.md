@@ -10,12 +10,12 @@ the pull requests they authored that merged into `main`.
 | Thanks again, [@nikhi20-900](https://github.com/nikhi20-900)! | 26 |
 | Thanks again, [@ishkej](https://github.com/ishkej)! | 9 |
 | Thanks again, [@aaditya1305](https://github.com/aaditya1305)! | 3 |
+| Thanks again, [@chenxiaokeng666-prog](https://github.com/chenxiaokeng666-prog)! | 2 |
 | Thanks again, [@yaswanth-15](https://github.com/yaswanth-15)! | 2 |
 | Thanks, [@abdulrehman1978](https://github.com/abdulrehman1978), for your first contribution! | 1 |
 | Thanks, [@amirplop](https://github.com/amirplop), for your first contribution! | 1 |
 | Thanks, [@ayushpaul26](https://github.com/ayushpaul26), for your first contribution! | 1 |
 | Thanks, [@bagaabhai28](https://github.com/bagaabhai28), for your first contribution! | 1 |
-| Thanks, [@chenxiaokeng666-prog](https://github.com/chenxiaokeng666-prog), for your first contribution! | 1 |
 | Thanks, [@flaviomartil](https://github.com/flaviomartil), for your first contribution! | 1 |
 | Thanks, [@hub-mayank](https://github.com/hub-mayank), for your first contribution! | 1 |
 | Thanks, [@jaden2dev](https://github.com/jaden2dev), for your first contribution! | 1 |
