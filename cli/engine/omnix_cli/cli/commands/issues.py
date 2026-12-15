@@ -52,7 +52,8 @@ def issues_command(
     * GitHub issue number: `example/repo #42` (repository display number only)
     * Omnix Issue ID: `11111111-2222-3333-4444-555555555555` (accepted by `omnix issues link`)
 
-    Example: `omnix issues link 11111111-2222-3333-4444-555555555555 --type task`.
+    Example: `omnix issues link 11111111-2222-3333-4444-555555555555
+    --type task --target-id TASK_ID`.
     """
     if action == "sync" and not _is_repository(value):
         raise typer.BadParameter(
