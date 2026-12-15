@@ -139,3 +139,41 @@ def test_issues_link_rejects_incomplete_arguments_before_connecting(
     assert "TYPE: task, decision, initiative" in message
     # Incomplete input must not touch the workspace metadata.
     assert not (tmp_path / ".project").exists()
+
+
+def test_issues_list_empty_response_prints_sync_hint_and_succeeds(
+    monkeypatch, tmp_path: Path
+) -> None:
+    class EmptyListApi(FakeApi):
+        def request(self, method: str, path: str, payload: dict | None = None):
+            self.requests.append((method, path, payload))
+            return []
+
+    fake = EmptyListApi()
+    monkeypatch.setattr(issues, "_api", lambda workspace: fake)
+
+    result = CliRunner().invoke(app, ["issues", "list", "--workspace", str(tmp_path)])
+
+    assert result.exit_code == 0, result.output
+    assert "Omnix GitHub Issues" in result.output
+    assert "No synced issues." in result.output
+    assert "omnix issues sync OWNER/REPOSITORY" in result.output
+
+
+def test_issues_list_service_error_returns_nonzero_without_empty_hint(
+    monkeypatch, tmp_path: Path
+) -> None:
+    class FailingListApi(FakeApi):
+        def request(self, method: str, path: str, payload: dict | None = None):
+            self.requests.append((method, path, payload))
+            raise issues.OmnixAuthError("Omnix service unavailable.", status_code=503)
+
+    fake = FailingListApi()
+    monkeypatch.setattr(issues, "_api", lambda workspace: fake)
+
+    result = CliRunner().invoke(app, ["issues", "list", "--workspace", str(tmp_path)])
+
+    assert result.exit_code != 0
+    assert "Omnix service unavailable." in result.output
+    assert "No synced issues." not in result.output
+    assert "omnix issues sync OWNER/REPOSITORY" not in result.output
