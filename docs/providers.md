@@ -54,8 +54,28 @@ omnix models --json
 `config` writes local model assignments. `models` displays those assignments,
 including the provider and model for each role; it does not fetch a provider's
 model catalog. Neither command contacts a provider or verifies credentials.
-Use the explicit `provider:model` form: setting only `role=model` does not
-configure a provider for an unconfigured role.
+Use the explicit `provider:model` form for unconfigured roles (setting only
+`role=model` does not assign a provider when none is configured yet).
+
+Explicit provider names are checked offline against the registered table and
+stored in lowercase, so mixed-case spelling succeeds while typos fail without
+modifying saved configuration; once a role already has a provider, `role=model`
+updates the model and retains that provider:
+
+```sh
+# Valid mixed-case provider spelling (normalized to lowercase "openai")
+omnix config --set "master=OpenAI:synthetic-model-v1"
+
+# Invalid provider name is rejected offline; prior configuration stays intact
+omnix config --set "master=opneai:synthetic-model-v1"
+
+# Model-only update retains the role's existing provider ("openai")
+omnix config --set "master=synthetic-model-v2"
+
+# Inspect the saved role assignments without contacting any provider
+omnix models
+omnix models --json
+```
 
 ## Verify a role
 
@@ -80,8 +100,9 @@ provider, model, and provider response. Check another role by passing its name.
 3. Check the credential variable's spelling and that it is set in the shell
    that launches Omnix. Check `.env` in the current directory, even when using
    `--workspace`. Do not paste keys into issue reports.
-4. For an unknown provider, use a registered name from the table. Omnix accepts
-   the assignment locally before resolving the provider during a request.
+4. For an unknown provider (such as `opneai`), `omnix config --set` rejects the
+   name offline before saving and keeps the previous assignment intact. Use a
+   registered provider name from the table above.
 5. After local checks, use `ping` only when ready to send a request. For OpenAI
    HTTP 401 or 403, check `OPENAI_API_KEY` and its access to the assigned model.
    For HTTP 404, check the model ID in `omnix models` and the endpoint. For HTTP

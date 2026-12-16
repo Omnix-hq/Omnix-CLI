@@ -104,9 +104,18 @@ with a model available to your account:
 
 ```sh
 omnix config --set "master=openai:<your-model-id>"
+omnix models
 omnix ping master
 omnix chat "Help me define the first milestone for this project."
 ```
+
+Explicit provider names are validated locally against the registered provider
+list before saving and normalized to lowercase (for example, `OpenAI:synthetic-model-v1`
+saves as `openai` with `synthetic-model-v1`, whereas a typo like `opneai:synthetic-model-v1`
+fails without altering saved roles). Once a role has a provider, a model-only
+update (`omnix config --set "master=synthetic-model-v2"`) updates the model while
+retaining its existing provider. Inspect saved roles locally without contacting a
+provider using `omnix models` (or `omnix models --json`).
 
 `ping` and `chat` contact the configured provider. Use `omnix models` to see
 role assignments and `omnix config --help` for configuration options. Linking an

@@ -22,7 +22,13 @@ def issues_command(
         Literal["list", "sync", "link"], typer.Argument(help="List, sync or link issues.")
     ] = "list",
     value: Annotated[
-        str | None, typer.Argument(help="Repository for sync, or issue ID for link.")
+        str | None,
+        typer.Argument(
+            help=(
+                "OWNER/REPOSITORY for sync, or synced Omnix Issue ID "
+                "(not the GitHub #number) for link."
+            )
+        ),
     ] = None,
     repository: Annotated[
         str | None, typer.Option("--repository", "-r", help="Filter issues by owner/repository.")
@@ -39,7 +45,16 @@ def issues_command(
     ] = None,
     workspace: Annotated[Path, typer.Option("--workspace", "-w", file_okay=False)] = Path("."),
 ) -> None:
-    """Fetch GitHub issues synced to Omnix and link them to workspace records."""
+    """Fetch GitHub issues synced to Omnix and link them to workspace records.
+
+    `omnix issues list` prints two identifiers per item:
+
+    * GitHub issue number: `example/repo #42` (repository display number only)
+    * Omnix Issue ID: `11111111-2222-3333-4444-555555555555` (accepted by `omnix issues link`)
+
+    Example: `omnix issues link 11111111-2222-3333-4444-555555555555
+    --type task --target-id TASK_ID`.
+    """
     if action == "sync" and not _is_repository(value):
         raise typer.BadParameter(
             "Use `omnix issues sync OWNER/REPOSITORY`, for example `omnix issues sync acme/app`."

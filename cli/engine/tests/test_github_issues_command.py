@@ -139,3 +139,58 @@ def test_issues_link_rejects_incomplete_arguments_before_connecting(
     assert "TYPE: task, decision, initiative" in message
     # Incomplete input must not touch the workspace metadata.
     assert not (tmp_path / ".project").exists()
+
+
+def test_issues_list_empty_response_prints_sync_hint_and_succeeds(
+    monkeypatch, tmp_path: Path
+) -> None:
+    class EmptyListApi(FakeApi):
+        def request(self, method: str, path: str, payload: dict | None = None):
+            self.requests.append((method, path, payload))
+            return []
+
+    fake = EmptyListApi()
+    monkeypatch.setattr(issues, "_api", lambda workspace: fake)
+
+    result = CliRunner().invoke(app, ["issues", "list", "--workspace", str(tmp_path)])
+
+    assert result.exit_code == 0, result.output
+    assert "Omnix GitHub Issues" in result.output
+    assert "No synced issues." in result.output
+    assert "omnix issues sync OWNER/REPOSITORY" in result.output
+
+
+def test_issues_list_service_error_returns_nonzero_without_empty_hint(
+    monkeypatch, tmp_path: Path
+) -> None:
+    class FailingListApi(FakeApi):
+        def request(self, method: str, path: str, payload: dict | None = None):
+            self.requests.append((method, path, payload))
+            raise issues.OmnixAuthError("Omnix service unavailable.", status_code=503)
+
+    fake = FailingListApi()
+    monkeypatch.setattr(issues, "_api", lambda workspace: fake)
+
+    result = CliRunner().invoke(app, ["issues", "list", "--workspace", str(tmp_path)])
+
+    assert result.exit_code != 0
+    assert "Omnix service unavailable." in result.output
+    assert "No synced issues." not in result.output
+    assert "omnix issues sync OWNER/REPOSITORY" not in result.output
+
+
+def test_issues_help_distinguishes_github_number_and_omnix_issue_id(monkeypatch) -> None:
+    def fail_api(workspace: Path):
+        raise AssertionError("Help must not call the Omnix API client.")
+
+    monkeypatch.setattr(issues, "_api", fail_api)
+    result = CliRunner().invoke(app, ["issues", "--help"])
+
+    plain = re.sub(r"\x1b\[[0-9;]*m", "", result.output)
+    normalized = " ".join(plain.replace("│", " ").split())
+    assert result.exit_code == 0, result.output
+    assert "example/repo #42" in normalized
+    assert "11111111-2222-3333-4444-555555555555" in normalized
+    assert "not the GitHub #number" in normalized
+    assert "accepted by `omnix issues link`" in normalized
+    assert "--type task --target-id TASK_ID" in normalized
