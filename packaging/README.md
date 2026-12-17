@@ -73,14 +73,21 @@ printf '\nexport PATH="$HOME/.local/bin:$PATH"\n' >> ~/.zshrc
 ```
 
 A Bash login shell — for example an `ssh` login session or a terminal configured
-to start one — reads `~/.bash_profile` (or `~/.profile`) instead of `~/.bashrc`,
-and may never load `~/.bashrc`. If that is your setup, put the same `export` line
-in the login profile too, or make the profile source `~/.bashrc`:
+to start one — reads the first of `~/.bash_profile`, `~/.bash_login` and
+`~/.profile` that exists, and may never load `~/.bashrc`. If that is your setup,
+put the same `export` line in the login profile too, or make the profile source
+`~/.bashrc`:
 
 ```sh
-# Bash login shells
-printf '\nexport PATH="$HOME/.local/bin:$PATH"\n' >> ~/.bash_profile
+# Bash login shells: append to the profile Bash already reads
+f="$(ls ~/.bash_profile ~/.bash_login ~/.profile 2>/dev/null | head -n 1)"
+printf '\nexport PATH="$HOME/.local/bin:$PATH"\n' >> "${f:-$HOME/.bash_profile}"
 ```
+
+The `ls` finds the first of the three files that exists — the same order Bash
+reads them in — and the `printf` appends to that one. A new `~/.bash_profile` is
+created only when none of the three is present, so an existing `~/.bash_login`
+or `~/.profile` keeps being read instead of being shadowed.
 
 Then open a new terminal and confirm the shell finds the launcher without a path:
 
