@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import re
+import sys
 import tempfile
 from collections.abc import Callable
 from contextlib import suppress
@@ -239,8 +240,9 @@ def _write_history(state: StateManager, history: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     descriptor, temp_path = tempfile.mkstemp(prefix=".omnix-remote-", dir=path.parent)
     try:
-        os.fchmod(descriptor, 0o600)
         with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+            if sys.platform != "win32":
+                os.fchmod(stream.fileno(), 0o600)
             json.dump(history, stream, separators=(",", ":"))
             stream.write("\n")
             stream.flush()

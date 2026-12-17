@@ -2,20 +2,23 @@ mod logo;
 
 use std::{
     env,
-    io::{self, BufRead, BufReader, BufWriter, Write},
+    io::{self, BufRead, BufReader, BufWriter, IsTerminal, Write},
     path::PathBuf,
-    process::{Child, ChildStdin, Command as ProcessCommand, Stdio},
-    sync::mpsc::{self, Receiver},
+    process::{Child, ChildStdin, ChildStdout, Command as ProcessCommand, ExitCode, Stdio},
+    sync::mpsc::{self, Receiver, RecvTimeoutError},
     thread,
     time::Duration,
 };
 
+#[cfg(not(windows))]
+use crossterm::event::{
+    KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+};
 use crossterm::{
     cursor::{SetCursorStyle, Show},
     event::{
         self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEventKind, KeyModifiers,
-        KeyboardEnhancementFlags, MouseEventKind, PopKeyboardEnhancementFlags,
-        PushKeyboardEnhancementFlags,
+        MouseEventKind,
     },
     execute,
     terminal::{self, EnterAlternateScreen, LeaveAlternateScreen},
@@ -29,6 +32,7 @@ use ratatui::{
     widgets::{Block, Borders, Clear, Paragraph, Wrap},
 };
 use serde::Deserialize;
+use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 #[derive(Clone)]
@@ -188,6 +192,8 @@ struct BridgeEvent {
     rows_truncated: bool,
 }
 
+const BRIDGE_STARTUP_TIMEOUT: Duration = Duration::from_secs(5);
+
 struct EngineBridge {
     child: Child,
     input: BufWriter<ChildStdin>,
@@ -210,6 +216,7 @@ impl EngineBridge {
         process
             .args(["-m", "omnix_cli.bridge", "--workspace"])
             .arg(workspace)
+            .env("PYTHONIOENCODING", "utf-8")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit());
@@ -224,32 +231,24 @@ impl EngineBridge {
         }
 
         let mut child = process.spawn()?;
-        let input = child.stdin.take().ok_or_else(|| {
-            io::Error::other("Could not open the local Python bridge input stream.")
-        })?;
-        let output = child.stdout.take().ok_or_else(|| {
-            io::Error::other("Could not open the local Python bridge output stream.")
-        })?;
-        let mut reader = BufReader::new(output);
-        let mut hello = String::new();
-        reader.read_line(&mut hello)?;
-        let ready: BridgeEvent = serde_json::from_str(&hello).map_err(io::Error::other)?;
-        if ready.version != 1 || ready.event != "ready" {
-            return Err(io::Error::other(
-                "The local Python bridge returned an invalid handshake.",
-            ));
-        }
-
-        let (sender, events) = mpsc::channel();
-        thread::spawn(move || {
-            for line in reader.lines().map_while(Result::ok) {
-                if let Ok(event) = serde_json::from_str::<BridgeEvent>(&line) {
-                    if sender.send(event).is_err() {
-                        break;
-                    }
-                }
+        let startup = (|| {
+            let input = child.stdin.take().ok_or_else(|| {
+                io::Error::other("Could not open the local Python bridge input stream.")
+            })?;
+            let output = child.stdout.take().ok_or_else(|| {
+                io::Error::other("Could not open the local Python bridge output stream.")
+            })?;
+            let (ready, events) = start_bridge_reader(output, BRIDGE_STARTUP_TIMEOUT)?;
+            Ok((input, ready, events))
+        })();
+        let (input, ready, events) = match startup {
+            Ok(startup) => startup,
+            Err(error) => {
+                let _ = child.kill();
+                child.wait()?;
+                return Err(error);
             }
-        });
+        };
 
         Ok(Self {
             child,
@@ -314,6 +313,71 @@ impl EngineBridge {
         self.input.write_all(b"\n")?;
         self.input.flush()
     }
+
+    fn stop_disconnected(&mut self) {
+        // A child that closed stdout may still be alive and waiting on stdin.
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn start_bridge_reader(
+    output: ChildStdout,
+    timeout: Duration,
+) -> io::Result<(BridgeEvent, Receiver<BridgeEvent>)> {
+    let (ready_sender, startup) = mpsc::channel();
+    let (sender, events) = mpsc::channel();
+    thread::Builder::new().spawn(move || {
+        let mut reader = BufReader::new(output);
+        let ready = read_bridge_ready(&mut reader);
+        let valid = ready.is_ok();
+        if ready_sender.send(ready).is_err() || !valid {
+            return;
+        }
+        // Use the same buffer so events received alongside the handshake are retained.
+        for line in reader.lines().map_while(Result::ok) {
+            if let Ok(event) = serde_json::from_str::<BridgeEvent>(&line) {
+                if sender.send(event).is_err() {
+                    break;
+                }
+            }
+        }
+    })?;
+
+    let ready = startup
+        .recv_timeout(timeout)
+        .map_err(|error| match error {
+            RecvTimeoutError::Timeout => io::Error::new(
+                io::ErrorKind::TimedOut,
+                "Python engine startup timed out. Check OMNIX_PYTHON and retry.",
+            ),
+            RecvTimeoutError::Disconnected => {
+                io::Error::other("Python engine startup stopped. Check OMNIX_PYTHON and retry.")
+            }
+        })??;
+    Ok((ready, events))
+}
+
+fn read_bridge_ready(reader: &mut impl BufRead) -> io::Result<BridgeEvent> {
+    let mut hello = String::new();
+    if reader.read_line(&mut hello).map_err(|_| {
+        io::Error::other("Could not read Python engine startup. Check OMNIX_PYTHON and retry.")
+    })? == 0
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "Python engine exited before startup completed. Check OMNIX_PYTHON and retry.",
+        ));
+    }
+    serde_json::from_str::<BridgeEvent>(&hello)
+        .ok()
+        .filter(|event| event.version == 1 && event.event == "ready")
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Python engine returned an invalid startup handshake. Check OMNIX_PYTHON.",
+            )
+        })
 }
 
 fn bridge_request_type(text: &str) -> &'static str {
@@ -326,6 +390,9 @@ fn bridge_request_type(text: &str) -> &'static str {
 
 impl Drop for EngineBridge {
     fn drop(&mut self) {
+        if matches!(self.child.try_wait(), Ok(Some(_))) {
+            return;
+        }
         let _ = self.send(serde_json::json!({"version": 1, "type": "shutdown"}));
         let _ = self.child.wait();
     }
@@ -383,7 +450,7 @@ struct App {
     account_status: String,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Focus {
     Composer,
     Transcript,
@@ -602,18 +669,18 @@ impl App {
             (KeyCode::Char('d'), KeyModifiers::CONTROL) if self.input.is_empty() => {
                 self.running = false;
             }
+            (KeyCode::BackTab, _) | (KeyCode::Tab, KeyModifiers::SHIFT) => {
+                self.focus = match self.focus {
+                    Focus::Composer if self.context_open => Focus::Context,
+                    Focus::Composer | Focus::Context => Focus::Transcript,
+                    Focus::Transcript => Focus::Composer,
+                };
+            }
             (KeyCode::Tab, _) if !self.palette_open => {
                 self.focus = match self.focus {
                     Focus::Composer => Focus::Transcript,
                     Focus::Transcript if self.context_open => Focus::Context,
                     Focus::Transcript | Focus::Context => Focus::Composer,
-                };
-            }
-            (KeyCode::BackTab, _) | (KeyCode::Tab, KeyModifiers::SHIFT) => {
-                self.focus = match self.focus {
-                    Focus::Composer if self.context_open => Focus::Context,
-                    Focus::Composer | Focus::Transcript => Focus::Transcript,
-                    Focus::Context => Focus::Transcript,
                 };
             }
             (KeyCode::Char(' '), _) if self.focus == Focus::Transcript => {
@@ -642,14 +709,12 @@ impl App {
             (KeyCode::Tab, _) if self.palette_open => self.insert_selected_command(),
             (KeyCode::Up, _) if self.palette_open => {
                 self.selected_command = self.selected_command.saturating_sub(1);
-                self.keep_selection_visible();
             }
             (KeyCode::Down, _) if self.palette_open => {
                 let last = filtered_commands(&self.input, &self.commands)
                     .len()
                     .saturating_sub(1);
                 self.selected_command = (self.selected_command + 1).min(last);
-                self.keep_selection_visible();
             }
             (KeyCode::Up, _)
                 if !self.palette_open && self.focus == Focus::Composer && self.input.is_empty() =>
@@ -689,22 +754,20 @@ impl App {
             (KeyCode::Esc, _) if self.focus != Focus::Composer => self.focus = Focus::Composer,
             (KeyCode::Esc, _) => self.notice = Some("Draft kept.".into()),
             (KeyCode::Left, _) if self.focus == Focus::Composer => {
-                self.cursor = self.previous_char_boundary(self.cursor)
+                self.cursor = self.previous_grapheme_boundary()
             }
             (KeyCode::Right, _) if self.focus == Focus::Composer => {
-                self.cursor = self.next_char_boundary(self.cursor)
+                self.cursor = self.next_grapheme_boundary()
             }
             (KeyCode::Home, _) if self.focus == Focus::Composer => {
                 self.cursor = self.input[..self.cursor].rfind('\n').map_or(0, |i| i + 1)
             }
             (KeyCode::End, _) if self.focus == Focus::Composer => {
-                self.cursor = self.input[self.cursor..]
-                    .find('\n')
-                    .map_or(self.input.len(), |i| self.cursor + i)
+                self.cursor = self.line_end_from(self.cursor)
             }
             (KeyCode::Backspace, _) if self.focus == Focus::Composer => {
                 if self.cursor > 0 {
-                    let start = self.previous_char_boundary(self.cursor);
+                    let start = self.previous_grapheme_boundary();
                     self.input.drain(start..self.cursor);
                     self.cursor = start;
                 }
@@ -712,7 +775,7 @@ impl App {
             }
             (KeyCode::Delete, _) if self.focus == Focus::Composer => {
                 if self.cursor < self.input.len() {
-                    let end = self.next_char_boundary(self.cursor);
+                    let end = self.next_grapheme_boundary();
                     self.input.drain(self.cursor..end);
                 }
                 self.after_edit();
@@ -831,7 +894,29 @@ impl App {
         self.trim_transcript();
     }
 
+    fn bridge_disconnected(&mut self) {
+        let notice = "Python engine disconnected. Reopen Omnix to continue.";
+        let message = if self.active_request.take().is_some() {
+            format!("Request interrupted. {notice}")
+        } else {
+            notice.into()
+        };
+        self.busy = false;
+        self.welcome = false;
+        self.notice = Some(notice.into());
+        self.transcript.push(TranscriptItem::Text(message));
+        self.trim_transcript();
+    }
+
     fn after_edit(&mut self) {
+        // Insertion or deletion can join characters across the edit.
+        if !self
+            .grapheme_cursor()
+            .is_boundary(&self.input, 0)
+            .expect("the full input is available")
+        {
+            self.cursor = self.next_grapheme_boundary();
+        }
         self.welcome = false;
         self.command_inserted = false;
         self.history_index = None;
@@ -853,7 +938,6 @@ impl App {
         }
         self.selected_command = 0;
         self.palette_offset = 0;
-        self.keep_selection_visible();
     }
 
     fn insert_selected_command(&mut self) {
@@ -875,29 +959,22 @@ impl App {
         self.palette_offset = 0;
     }
 
-    fn keep_selection_visible(&mut self) {
-        let terminal_rows = terminal::size().map_or(24, |(_, rows)| rows);
-        let body_rows = terminal_rows.saturating_sub(10).min(24) as usize;
-        let visible_rows = body_rows.saturating_sub(2).max(1);
-        if self.selected_command < self.palette_offset {
-            self.palette_offset = self.selected_command;
-        } else if self.selected_command >= self.palette_offset + visible_rows {
-            self.palette_offset = self.selected_command + 1 - visible_rows;
-        }
+    fn grapheme_cursor(&self) -> GraphemeCursor {
+        GraphemeCursor::new(self.cursor, self.input.len(), true)
     }
 
-    fn previous_char_boundary(&self, at: usize) -> usize {
-        self.input[..at]
-            .char_indices()
-            .next_back()
-            .map_or(0, |(index, _)| index)
+    fn previous_grapheme_boundary(&self) -> usize {
+        self.grapheme_cursor()
+            .prev_boundary(&self.input, 0)
+            .expect("the full input is available")
+            .unwrap_or(self.cursor)
     }
 
-    fn next_char_boundary(&self, at: usize) -> usize {
-        self.input[at..]
-            .char_indices()
-            .nth(1)
-            .map_or(self.input.len(), |(index, _)| at + index)
+    fn next_grapheme_boundary(&self) -> usize {
+        self.grapheme_cursor()
+            .next_boundary(&self.input, 0)
+            .expect("the full input is available")
+            .unwrap_or(self.cursor)
     }
 
     fn paste(&mut self, text: &str) {
@@ -946,44 +1023,63 @@ impl App {
         self.cursor = self.input.len();
     }
 
+    fn line_end_from(&self, start: usize) -> usize {
+        self.input[start..]
+            .find('\n')
+            .map_or(self.input.len(), |offset| {
+                let newline = start + offset;
+                newline - usize::from(self.input[..newline].ends_with('\r'))
+            })
+    }
+
     fn move_cursor_vertical(&mut self, upward: bool) {
         let line_start = self.input[..self.cursor]
             .rfind('\n')
             .map_or(0, |index| index + 1);
-        let column = self.input[line_start..self.cursor].chars().count();
-        let target = if upward {
+        let column = self.input[line_start..self.cursor].graphemes(true).count();
+        let target_start = if upward {
             if line_start == 0 {
                 return;
             }
-            let previous_end = line_start - 1;
-            let previous_start = self.input[..previous_end]
+            self.input[..line_start - 1]
                 .rfind('\n')
-                .map_or(0, |index| index + 1);
-            let previous_line = &self.input[previous_start..previous_end];
-            previous_start
-                + previous_line
-                    .char_indices()
-                    .nth(column)
-                    .map_or(previous_line.len(), |(index, _)| index)
+                .map_or(0, |index| index + 1)
         } else {
-            let current_end = self.input[self.cursor..]
-                .find('\n')
-                .map_or(self.input.len(), |index| self.cursor + index);
-            if current_end == self.input.len() {
+            let Some(offset) = self.input[self.cursor..].find('\n') else {
                 return;
-            }
-            let next_start = current_end + 1;
-            let next_end = self.input[next_start..]
-                .find('\n')
-                .map_or(self.input.len(), |index| next_start + index);
-            let next_line = &self.input[next_start..next_end];
-            next_start
-                + next_line
-                    .char_indices()
-                    .nth(column)
-                    .map_or(next_line.len(), |(index, _)| index)
+            };
+            self.cursor + offset + 1
         };
-        self.cursor = target;
+        let target_line = &self.input[target_start..self.line_end_from(target_start)];
+        self.cursor = target_start
+            + target_line
+                .grapheme_indices(true)
+                .nth(column)
+                .map_or(target_line.len(), |(index, _)| index);
+    }
+}
+
+// The legacy Windows console API has no progressive keyboard protocol.
+// Native Windows key events remain available without these optional flags.
+fn set_keyboard_enhancements(output: &mut impl Write, enabled: bool) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        let _ = (output, enabled);
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        if enabled {
+            execute!(
+                output,
+                PushKeyboardEnhancementFlags(
+                    KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
+                        | KeyboardEnhancementFlags::REPORT_EVENT_TYPES,
+                )
+            )
+        } else {
+            execute!(output, PopKeyboardEnhancementFlags)
+        }
     }
 }
 
@@ -994,16 +1090,23 @@ struct TerminalSession {
 impl TerminalSession {
     fn enter() -> io::Result<Self> {
         terminal::enable_raw_mode()?;
-        if let Err(error) = execute!(
-            io::stdout(),
-            EnterAlternateScreen,
-            EnableMouseCapture,
-            PushKeyboardEnhancementFlags(
-                KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
-                    | KeyboardEnhancementFlags::REPORT_EVENT_TYPES,
-            ),
-            SetCursorStyle::BlinkingBlock
-        ) {
+        let result = (|| {
+            execute!(
+                io::stdout(),
+                EnterAlternateScreen,
+                EnableMouseCapture,
+                SetCursorStyle::BlinkingBlock
+            )?;
+            set_keyboard_enhancements(&mut io::stdout(), true)
+        })();
+        if let Err(error) = result {
+            let _ = execute!(
+                io::stdout(),
+                SetCursorStyle::DefaultUserShape,
+                Show,
+                DisableMouseCapture,
+                LeaveAlternateScreen
+            );
             let _ = terminal::disable_raw_mode();
             return Err(error);
         }
@@ -1012,37 +1115,24 @@ impl TerminalSession {
 
     fn suspend(&mut self) -> io::Result<()> {
         if self.active {
-            execute!(
+            let keyboard = set_keyboard_enhancements(&mut io::stdout(), false);
+            let screen = execute!(
                 io::stdout(),
                 SetCursorStyle::DefaultUserShape,
                 Show,
                 DisableMouseCapture,
-                PopKeyboardEnhancementFlags,
                 LeaveAlternateScreen
-            )?;
-            terminal::disable_raw_mode()?;
+            );
+            let raw = terminal::disable_raw_mode();
             self.active = false;
+            keyboard.and(screen).and(raw)?;
         }
         Ok(())
     }
 
     fn resume(&mut self) -> io::Result<()> {
         if !self.active {
-            terminal::enable_raw_mode()?;
-            if let Err(error) = execute!(
-                io::stdout(),
-                EnterAlternateScreen,
-                EnableMouseCapture,
-                PushKeyboardEnhancementFlags(
-                    KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
-                        | KeyboardEnhancementFlags::REPORT_EVENT_TYPES,
-                ),
-                SetCursorStyle::BlinkingBlock
-            ) {
-                let _ = terminal::disable_raw_mode();
-                return Err(error);
-            }
-            self.active = true;
+            *self = Self::enter()?;
         }
         Ok(())
     }
@@ -1054,19 +1144,33 @@ impl Drop for TerminalSession {
     }
 }
 
-fn main() -> io::Result<()> {
+fn main() -> io::Result<ExitCode> {
     let mut args = env::args_os().skip(1).collect::<Vec<_>>();
     if should_run_engine_cli(&args) {
-        return run_engine_cli(&args);
+        return run_engine_cli(&args).map(|()| ExitCode::SUCCESS);
     }
-    if args.first().is_some_and(|argument| argument == "tui") {
+    let explicit_tui = args.first().is_some_and(|argument| argument == "tui");
+    if explicit_tui {
         args.remove(0);
     }
-    let Some((workspace, plain)) = parse_args(args)? else {
-        return Ok(());
+    let parsed = parse_args(args).unwrap_or_else(|error| {
+        eprintln!("Error: {error}");
+        std::process::exit(1);
+    });
+    let Some(NativeOptions {
+        workspace,
+        plain,
+        fail_on_error,
+    }) = parsed
+    else {
+        return Ok(ExitCode::SUCCESS);
     };
     if plain {
-        return run_plain(workspace);
+        return run_plain(workspace, fail_on_error);
+    }
+    if !explicit_tui && !(io::stdin().is_terminal() && io::stdout().is_terminal()) {
+        print_native_help();
+        return Ok(ExitCode::SUCCESS);
     }
     let bridge = EngineBridge::spawn(&workspace);
     let mut session = TerminalSession::enter()?;
@@ -1083,7 +1187,7 @@ fn main() -> io::Result<()> {
             None
         }
     };
-    terminal.draw(|frame| draw(frame, &app))?;
+    terminal.draw(|frame| draw(frame, &mut app))?;
 
     while app.running {
         let mut redraw = false;
@@ -1111,6 +1215,8 @@ fn main() -> io::Result<()> {
                             }
                         } else {
                             app.busy = false;
+                            app.notice =
+                                Some("Reopen Omnix to connect to the Python engine.".into());
                             app.transcript.push(TranscriptItem::Text(
                                 "No Python engine is available; the request was not sent.".into(),
                             ));
@@ -1126,14 +1232,12 @@ fn main() -> io::Result<()> {
                     match (mouse.kind, app.palette_open) {
                         (MouseEventKind::ScrollUp, true) => {
                             app.selected_command = app.selected_command.saturating_sub(1);
-                            app.keep_selection_visible();
                         }
                         (MouseEventKind::ScrollDown, true) => {
                             let last = filtered_commands(&app.input, &app.commands)
                                 .len()
                                 .saturating_sub(1);
                             app.selected_command = (app.selected_command + 1).min(last);
-                            app.keep_selection_visible();
                         }
                         (MouseEventKind::ScrollUp, false) => {
                             app.transcript_scroll = app.transcript_scroll.saturating_add(3);
@@ -1149,10 +1253,20 @@ fn main() -> io::Result<()> {
                 _ => continue,
             }
         }
-        if let Some(bridge) = &bridge {
-            while let Ok(event) = bridge.events.try_recv() {
-                app.receive(event);
-                redraw = true;
+        while let Some(connection) = &bridge {
+            match connection.events.try_recv() {
+                Ok(event) => {
+                    app.receive(event);
+                    redraw = true;
+                }
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    if let Some(mut disconnected) = bridge.take() {
+                        disconnected.stop_disconnected();
+                    }
+                    app.bridge_disconnected();
+                    redraw = true;
+                }
             }
         }
         if let Some(argv) = app.pending_handoff.take() {
@@ -1191,10 +1305,10 @@ fn main() -> io::Result<()> {
             redraw = true;
         }
         if redraw {
-            terminal.draw(|frame| draw(frame, &app))?;
+            terminal.draw(|frame| draw(frame, &mut app))?;
         }
     }
-    Ok(())
+    Ok(ExitCode::SUCCESS)
 }
 
 fn should_run_engine_cli(args: &[std::ffi::OsString]) -> bool {
@@ -1210,7 +1324,7 @@ fn should_run_engine_cli(args: &[std::ffi::OsString]) -> bool {
     let mut index = 0;
     while index < args.len() {
         match args[index].to_str() {
-            Some("--plain") => index += 1,
+            Some("--plain" | "--fail-on-error") => index += 1,
             Some("--workspace" | "-w") if index + 1 < args.len() => index += 2,
             Some(value) if value.starts_with("--workspace=") => index += 1,
             _ => return true,
@@ -1219,19 +1333,35 @@ fn should_run_engine_cli(args: &[std::ffi::OsString]) -> bool {
     false
 }
 
-fn parse_args(args: Vec<std::ffi::OsString>) -> io::Result<Option<(PathBuf, bool)>> {
+fn print_native_help() {
+    println!(
+        "Omnix CLI\n\nUsage: omnix [--workspace PATH] [--plain [--fail-on-error]]\n       omnix <command> [arguments]\n\nOptions:\n  -w, --workspace PATH  Project workspace (defaults to the current directory)\n  --plain               Use linear, unstyled output\n  --fail-on-error       Stop on the first failed request in plain mode\n  -h, --help            Show command help"
+    );
+}
+
+#[derive(Debug)]
+struct NativeOptions {
+    workspace: PathBuf,
+    plain: bool,
+    fail_on_error: bool,
+}
+
+fn parse_args(args: Vec<std::ffi::OsString>) -> io::Result<Option<NativeOptions>> {
     let mut args = args.into_iter();
     let mut workspace = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let mut plain = env::var("TERM").is_ok_and(|term| term == "dumb");
+    let mut fail_on_error = false;
     while let Some(arg) = args.next() {
         if arg == "--help" || arg == "-h" {
-            println!(
-                "Omnix CLI\n\nUsage: omnix [--workspace PATH] [--plain]\n       omnix <command> [arguments]\n\nOptions:\n  -w, --workspace PATH  Project workspace (defaults to the current directory)\n  --plain               Use linear, unstyled output\n  -h, --help            Show command help"
-            );
+            print_native_help();
             return Ok(None);
         }
         if arg == "--plain" {
             plain = true;
+            continue;
+        }
+        if arg == "--fail-on-error" {
+            fail_on_error = true;
             continue;
         }
         if arg == "--workspace" || arg == "-w" {
@@ -1250,6 +1380,12 @@ fn parse_args(args: Vec<std::ffi::OsString>) -> io::Result<Option<(PathBuf, bool
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             format!("Unknown argument: {}", arg.to_string_lossy()),
+        ));
+    }
+    if fail_on_error && !plain {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "--fail-on-error requires plain mode (--plain or TERM=dumb)",
         ));
     }
     let supplied_workspace = workspace.clone();
@@ -1271,7 +1407,11 @@ fn parse_args(args: Vec<std::ffi::OsString>) -> io::Result<Option<(PathBuf, bool
             ),
         ));
     }
-    Ok(Some((workspace, plain)))
+    Ok(Some(NativeOptions {
+        workspace,
+        plain,
+        fail_on_error,
+    }))
 }
 
 fn run_engine_cli(args: &[std::ffi::OsString]) -> io::Result<()> {
@@ -1310,7 +1450,7 @@ fn engine_python() -> PathBuf {
     }
 }
 
-fn run_plain(workspace: PathBuf) -> io::Result<()> {
+fn run_plain(workspace: PathBuf, fail_on_error: bool) -> io::Result<ExitCode> {
     let mut bridge = EngineBridge::spawn(&workspace)?;
     let mut patches = Vec::new();
     println!("Omnix CLI · {}", workspace.display());
@@ -1366,7 +1506,7 @@ fn run_plain(workspace: PathBuf) -> io::Result<()> {
             println!("You  {input}\n\nMaster");
         }
         io::stdout().flush()?;
-        loop {
+        let succeeded = loop {
             let event = bridge
                 .events
                 .recv()
@@ -1393,30 +1533,38 @@ fn run_plain(workspace: PathBuf) -> io::Result<()> {
                     patches.push(patch);
                 }
                 "context" => bridge.context = event.context.unwrap_or_default(),
+                "session" => {
+                    if let Some(message) = event.message {
+                        println!("{}", clean_terminal_text(&message));
+                    }
+                    patches.clear();
+                    break true;
+                }
                 "handoff" => {
                     let status = run_handoff(&event.argv, &workspace)?;
                     println!(
                         "Interactive command exited with status {}.",
                         status.code().unwrap_or(1)
                     );
-                    break;
+                    break status.success();
                 }
                 "complete" => {
-                    println!(
-                        "\nCommand exited with status {}.",
-                        event.exit_code.unwrap_or_default()
-                    );
-                    break;
+                    let status = event.exit_code.unwrap_or_default();
+                    println!("\nCommand exited with status {status}.");
+                    break status == 0;
                 }
                 "error" => {
                     println!("\nError · {}", event.message.unwrap_or_default());
-                    break;
+                    break false;
                 }
                 _ => {}
             }
+        };
+        if fail_on_error && !succeeded {
+            return Ok(ExitCode::FAILURE);
         }
     }
-    Ok(())
+    Ok(ExitCode::SUCCESS)
 }
 
 fn run_handoff(argv: &[String], workspace: &PathBuf) -> io::Result<std::process::ExitStatus> {
@@ -1460,7 +1608,7 @@ fn clean_terminal_text(text: &str) -> String {
     cleaned
 }
 
-fn draw(frame: &mut Frame<'_>, app: &App) {
+fn draw(frame: &mut Frame<'_>, app: &mut App) {
     let palette = Palette::terminal_default();
     let area = frame.area();
     frame.render_widget(
@@ -1578,42 +1726,34 @@ fn draw_activity(frame: &mut Frame<'_>, area: Rect, app: &App, palette: &Palette
     }
 }
 
-fn draw_body(frame: &mut Frame<'_>, area: Rect, app: &App, palette: &Palette) {
+fn draw_body(frame: &mut Frame<'_>, area: Rect, app: &mut App, palette: &Palette) {
     if app.palette_open {
-        draw_command_palette(
-            frame,
-            area,
-            &app.input,
-            &app.commands,
-            app.selected_command,
-            app.palette_offset,
-            palette,
-        );
+        draw_command_palette(frame, area, app, palette);
     } else {
         if app.welcome {
             draw_welcome(frame, area, app, palette);
         } else {
             let mut lines = Vec::new();
-            for item in &app.transcript {
+            for (index, item) in app.transcript.iter().enumerate() {
                 match item {
                     TranscriptItem::Text(message) => {
                         lines.extend(message.lines().map(Line::from));
-                        lines.push(Line::from(""));
+                        if index + 1 < app.transcript.len() {
+                            lines.push(Line::from(""));
+                        }
                     }
                     TranscriptItem::Patch(patch) => lines.extend(patch_lines(patch, palette)),
                 }
             }
-            let bottom = lines.len().saturating_sub(area.height as usize);
-            let scroll = bottom
-                .saturating_sub(app.transcript_scroll as usize)
-                .min(u16::MAX as usize) as u16;
-            frame.render_widget(
-                Paragraph::new(lines)
-                    .style(Style::default().fg(palette.text))
-                    .scroll((scroll, 0))
-                    .wrap(Wrap { trim: false }),
-                area,
-            );
+            let paragraph = Paragraph::new(lines)
+                .style(Style::default().fg(palette.text))
+                .wrap(Wrap { trim: false });
+            let bottom = paragraph
+                .line_count(area.width)
+                .saturating_sub(usize::from(area.height));
+            let bottom = u16::try_from(bottom).unwrap_or(u16::MAX);
+            app.transcript_scroll = app.transcript_scroll.min(bottom);
+            frame.render_widget(paragraph.scroll((bottom - app.transcript_scroll, 0)), area);
         }
         if app.context_open {
             draw_context(frame, area, app, palette);
@@ -1811,36 +1951,21 @@ fn draw_welcome(frame: &mut Frame<'_>, area: Rect, app: &App, palette: &Palette)
     );
 }
 
-fn draw_command_palette(
-    frame: &mut Frame<'_>,
-    area: Rect,
-    query: &str,
-    commands: &[Command],
-    selected: usize,
-    offset: usize,
-    palette: &Palette,
-) {
-    let filtered = filtered_commands(query, commands);
-    if area.height < 2 || area.width < 12 {
+fn draw_command_palette(frame: &mut Frame<'_>, area: Rect, app: &mut App, palette: &Palette) {
+    if area.height < 3 || area.width < 12 {
         return;
     }
+    let filtered = filtered_commands(&app.input, &app.commands);
     let empty = filtered.is_empty();
-    let content_rows = if empty {
-        2
-    } else {
-        filtered
-            .len()
-            .min(8)
-            .min(area.height.saturating_sub(2) as usize)
-    };
-    let panel_height = (content_rows as u16 + 2).min(area.height);
+    let visible_count = filtered.len().min(8).min(usize::from(area.height - 2));
+    let content_rows = if empty { 2 } else { visible_count as u16 };
+    let panel_height = (content_rows + 2).min(area.height);
     let panel = Rect {
         x: area.x,
         y: area.bottom().saturating_sub(panel_height),
         width: area.width,
         height: panel_height,
     };
-    let visible_count = filtered.len().min(panel.height.saturating_sub(2) as usize);
     let width = panel.width;
     let inner_width = width as usize;
     let command_width = filtered
@@ -1854,12 +1979,18 @@ fn draw_command_palette(
     let source_width = if show_source { 5 } else { 0 };
     let description_width = inner_width.saturating_sub(command_width + source_width + 4);
     frame.render_widget(Clear, panel);
-    let first = offset.min(filtered.len());
-    let last = (first + visible_count).min(filtered.len());
+    // Use the same row count for scrolling and drawing, including after a resize.
+    let selected = app.selected_command.min(filtered.len().saturating_sub(1));
+    let min_offset = selected.saturating_sub(visible_count.saturating_sub(1));
+    let max_offset = selected.min(filtered.len() - visible_count);
+    let first = app.palette_offset.clamp(min_offset, max_offset);
+    let last = first + visible_count;
+    app.selected_command = selected;
+    app.palette_offset = first;
     let header = if empty {
         format!(
             "Commands · no matches · {} CLI actions",
-            commands
+            app.commands
                 .iter()
                 .filter(|command| command.source_backed)
                 .count()
@@ -2205,6 +2336,122 @@ fn draw_footer(frame: &mut Frame<'_>, area: Rect, app: &App, palette: &Palette) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ratatui::backend::TestBackend;
+
+    fn render_screen(terminal: &mut Terminal<TestBackend>, app: &mut App) -> String {
+        terminal.draw(|frame| draw(frame, app)).unwrap();
+        let buffer = terminal.backend().buffer();
+        buffer
+            .content()
+            .chunks(usize::from(buffer.area.width))
+            .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn wrapped_transcript() -> App {
+        let message = format!(
+            "TRANSCRIPT_START {}TRANSCRIPT_END",
+            "界 abcdefghi ".repeat(100)
+        );
+        App {
+            transcript: vec![TranscriptItem::Text(message)],
+            welcome: false,
+            ..App::default()
+        }
+    }
+
+    #[test]
+    fn transcript_pages_through_wrapped_rows() {
+        let mut app = wrapped_transcript();
+        let mut terminal = Terminal::new(TestBackend::new(48, 18)).unwrap();
+
+        let newest = render_screen(&mut terminal, &mut app);
+        assert!(newest.contains("TRANSCRIPT_END"));
+        assert!(!newest.contains("TRANSCRIPT_START"));
+
+        app.handle_key(KeyCode::PageUp, KeyModifiers::NONE);
+        assert!(!render_screen(&mut terminal, &mut app).contains("TRANSCRIPT_END"));
+        app.handle_key(KeyCode::PageDown, KeyModifiers::NONE);
+        assert_eq!(render_screen(&mut terminal, &mut app), newest);
+
+        for _ in 0..12 {
+            app.handle_key(KeyCode::PageUp, KeyModifiers::NONE);
+            render_screen(&mut terminal, &mut app);
+        }
+        assert!(render_screen(&mut terminal, &mut app).contains("TRANSCRIPT_START"));
+        app.handle_key(KeyCode::PageDown, KeyModifiers::NONE);
+        assert!(!render_screen(&mut terminal, &mut app).contains("TRANSCRIPT_START"));
+    }
+
+    #[test]
+    fn transcript_clamps_the_scroll_offset_after_resize() {
+        let mut app = wrapped_transcript();
+        let mut terminal = Terminal::new(TestBackend::new(48, 18)).unwrap();
+        app.handle_key(KeyCode::PageUp, KeyModifiers::NONE);
+        render_screen(&mut terminal, &mut app);
+
+        terminal.backend_mut().resize(160, 34);
+        let resized = render_screen(&mut terminal, &mut app);
+        assert!(resized.contains("TRANSCRIPT_START"));
+        assert!(resized.contains("TRANSCRIPT_END"));
+        assert_eq!(app.transcript_scroll, 0);
+
+        terminal.backend_mut().resize(48, 18);
+        assert!(render_screen(&mut terminal, &mut app).contains("TRANSCRIPT_END"));
+    }
+
+    #[test]
+    fn catalog_scrolls_to_the_selected_command_at_each_height() {
+        let mut app = App {
+            commands: (0..16)
+                .map(|index| Command {
+                    name: format!("/fixture{index:02}"),
+                    description: "Local fixture command".into(),
+                    source_backed: false,
+                })
+                .collect(),
+            ..App::default()
+        };
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        app.handle_key(KeyCode::Char('/'), KeyModifiers::NONE);
+
+        for _ in 0..8 {
+            app.handle_key(KeyCode::Down, KeyModifiers::NONE);
+        }
+        assert!(render_screen(&mut terminal, &mut app).contains("› /fixture08"));
+
+        terminal.backend_mut().resize(60, 16);
+        assert!(render_screen(&mut terminal, &mut app).contains("› /fixture08"));
+
+        for _ in 0..7 {
+            app.handle_key(KeyCode::Down, KeyModifiers::NONE);
+        }
+        assert!(render_screen(&mut terminal, &mut app).contains("› /fixture15"));
+
+        terminal.backend_mut().resize(80, 24);
+        let expanded = render_screen(&mut terminal, &mut app);
+        assert!(expanded.contains("Commands · 9–16 of 16"));
+        assert!(expanded.contains("› /fixture15"));
+
+        for _ in 0..9 {
+            app.handle_key(KeyCode::Up, KeyModifiers::NONE);
+        }
+        assert!(render_screen(&mut terminal, &mut app).contains("› /fixture06"));
+        assert_eq!(app.handle_key(KeyCode::Enter, KeyModifiers::NONE), None);
+        assert_eq!(app.input, "/fixture06 ");
+    }
+
+    #[test]
+    fn keyboard_enhancements_follow_the_platform_backend() {
+        let mut output = Vec::new();
+        set_keyboard_enhancements(&mut output, true).unwrap();
+        set_keyboard_enhancements(&mut output, false).unwrap();
+        #[cfg(windows)]
+        assert!(output.is_empty());
+        #[cfg(not(windows))]
+        assert_eq!(output, b"\x1b[>3u\x1b[<1u");
+    }
 
     #[test]
     fn shift_return_adds_a_line_without_submitting() {
@@ -2214,6 +2461,139 @@ mod tests {
         assert_eq!(app.handle_key(KeyCode::Enter, KeyModifiers::SHIFT), None);
         assert_eq!(app.input, "\n");
         assert!(!app.busy);
+    }
+
+    #[test]
+    fn reverse_tab_cycles_focus_with_context_closed() {
+        for (code, modifiers) in [
+            (KeyCode::BackTab, KeyModifiers::SHIFT),
+            (KeyCode::Tab, KeyModifiers::SHIFT),
+        ] {
+            let mut app = App::default();
+            app.handle_key(KeyCode::Tab, KeyModifiers::NONE);
+            assert_eq!(app.focus, Focus::Transcript);
+            app.handle_key(code, modifiers);
+            assert_eq!(app.focus, Focus::Composer, "{code:?}");
+            app.handle_key(code, modifiers);
+            assert_eq!(app.focus, Focus::Transcript, "{code:?}");
+        }
+    }
+
+    #[test]
+    fn reverse_tab_cycles_focus_with_context_open() {
+        for (code, modifiers) in [
+            (KeyCode::BackTab, KeyModifiers::SHIFT),
+            (KeyCode::Tab, KeyModifiers::SHIFT),
+        ] {
+            let mut app = App {
+                context_open: true,
+                ..App::default()
+            };
+            for focus in [Focus::Context, Focus::Transcript, Focus::Composer] {
+                app.handle_key(code, modifiers);
+                assert_eq!(app.focus, focus, "{code:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn plain_tab_cycles_focus_forward_with_context_open() {
+        let mut app = App {
+            context_open: true,
+            ..App::default()
+        };
+        for focus in [Focus::Transcript, Focus::Context, Focus::Composer] {
+            app.handle_key(KeyCode::Tab, KeyModifiers::NONE);
+            assert_eq!(app.focus, focus);
+        }
+    }
+
+    #[test]
+    fn plain_tab_inserts_the_selected_palette_command() {
+        let mut app = App::default();
+        app.paste("/contex");
+        assert!(app.palette_open);
+
+        assert_eq!(app.handle_key(KeyCode::Tab, KeyModifiers::NONE), None);
+        assert_eq!(app.input, "/context ");
+        assert_eq!(app.focus, Focus::Composer);
+        assert!(!app.palette_open);
+    }
+
+    #[test]
+    fn composer_moves_and_deletes_whole_characters() {
+        for character in ["e\u{301}", "👩‍💻", "🇮🇳", "x"] {
+            let mut app = App::default();
+            app.paste(&format!("a{character}b"));
+
+            app.handle_key(KeyCode::Left, KeyModifiers::NONE);
+            assert_eq!(app.cursor, 1 + character.len(), "{character:?}");
+            app.handle_key(KeyCode::Left, KeyModifiers::NONE);
+            assert_eq!(app.cursor, 1, "{character:?}");
+            app.handle_key(KeyCode::Right, KeyModifiers::NONE);
+            assert_eq!(app.cursor, 1 + character.len(), "{character:?}");
+
+            app.handle_key(KeyCode::Backspace, KeyModifiers::NONE);
+            assert_eq!((app.input.as_str(), app.cursor), ("ab", 1), "{character:?}");
+            app.paste(character);
+            app.handle_key(KeyCode::Left, KeyModifiers::NONE);
+            app.handle_key(KeyCode::Delete, KeyModifiers::NONE);
+            assert_eq!((app.input.as_str(), app.cursor), ("ab", 1), "{character:?}");
+        }
+    }
+
+    #[test]
+    fn composer_keeps_the_cursor_outside_newly_joined_characters() {
+        let mut app = App::default();
+        app.paste("👩💻");
+        app.handle_key(KeyCode::Left, KeyModifiers::NONE);
+        app.handle_key(KeyCode::Char('\u{200d}'), KeyModifiers::NONE);
+        assert_eq!((app.input.as_str(), app.cursor), ("👩‍💻", "👩‍💻".len()));
+        app.handle_key(KeyCode::Backspace, KeyModifiers::NONE);
+        assert!(app.input.is_empty());
+
+        app.paste("e\n\u{301}");
+        app.handle_key(KeyCode::Home, KeyModifiers::NONE);
+        app.handle_key(KeyCode::Backspace, KeyModifiers::NONE);
+        assert_eq!(
+            (app.input.as_str(), app.cursor),
+            ("e\u{301}", "e\u{301}".len())
+        );
+    }
+
+    #[test]
+    fn composer_line_navigation_preserves_character_boundaries() {
+        let mut app = App::default();
+        app.paste("a\r\ne\u{301}x\r\nq");
+        app.handle_key(KeyCode::Home, KeyModifiers::NONE);
+        app.handle_key(KeyCode::Up, KeyModifiers::NONE);
+        app.handle_key(KeyCode::End, KeyModifiers::NONE);
+        assert_eq!(&app.input[..app.cursor], "a\r\ne\u{301}x");
+
+        app.handle_key(KeyCode::Up, KeyModifiers::NONE);
+        assert_eq!(app.cursor, 1);
+        app.handle_key(KeyCode::Down, KeyModifiers::NONE);
+        assert_eq!(&app.input[..app.cursor], "a\r\ne\u{301}");
+    }
+
+    #[test]
+    fn enter_inserts_then_submits_a_slash_command_once() {
+        let mut app = App::default();
+        for character in "/res".chars() {
+            app.handle_key(KeyCode::Char(character), KeyModifiers::NONE);
+        }
+        assert!(app.palette_open);
+
+        assert_eq!(app.handle_key(KeyCode::Enter, KeyModifiers::NONE), None);
+        assert_eq!(app.input, "/resume ");
+        assert!(!app.palette_open);
+        assert!(!app.busy);
+
+        let request = app.handle_key(KeyCode::Enter, KeyModifiers::NONE);
+        assert_eq!(request.as_deref(), Some("/resume"));
+        assert!(app.input.is_empty());
+        assert!(app.busy);
+        assert_eq!(app.handle_key(KeyCode::Enter, KeyModifiers::NONE), None);
     }
 
     #[test]
@@ -2236,6 +2616,21 @@ mod tests {
         assert_eq!(bridge_request_type("/logout"), "run");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn bridge_reader_times_out_with_a_short_startup_deadline() {
+        let mut child = ProcessCommand::new("sh")
+            .args(["-c", "read request"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let result = start_bridge_reader(child.stdout.take().unwrap(), Duration::from_millis(20));
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert_eq!(result.err().unwrap().kind(), io::ErrorKind::TimedOut);
+    }
+
     #[test]
     fn unified_entry_routes_tui_and_flags_to_rust_and_commands_to_python() {
         let args = |items: &[&str]| {
@@ -2247,6 +2642,10 @@ mod tests {
         assert!(!should_run_engine_cli(&args(&[])));
         assert!(!should_run_engine_cli(&args(&["--workspace", "."])));
         assert!(!should_run_engine_cli(&args(&["tui", "--plain"])));
+        assert!(!should_run_engine_cli(&args(&[
+            "--plain",
+            "--fail-on-error"
+        ])));
         assert!(should_run_engine_cli(&args(&[
             "--workspace",
             ".",
@@ -2287,6 +2686,6 @@ mod tests {
             .unwrap()
             .unwrap();
 
-        assert_eq!(parsed.0, path.canonicalize().unwrap());
+        assert_eq!(parsed.workspace, path.canonicalize().unwrap());
     }
 }

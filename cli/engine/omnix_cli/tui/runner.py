@@ -9,6 +9,7 @@ import signal
 import subprocess
 import sys
 from collections.abc import Callable
+from contextlib import suppress
 from pathlib import Path
 
 
@@ -21,7 +22,14 @@ def invocation(args: list[str], workspace: Path) -> list[str]:
 
 
 def command_environment() -> dict[str, str]:
-    env = {**os.environ, "NO_COLOR": "1", "TERM": "dumb", "PYTHONUNBUFFERED": "1"}
+    # Both terminal frontends decode captured Python output as UTF-8.
+    env = {
+        **os.environ,
+        "NO_COLOR": "1",
+        "TERM": "dumb",
+        "PYTHONUNBUFFERED": "1",
+        "PYTHONIOENCODING": "utf-8",
+    }
     root = str(Path(__file__).resolve().parents[2])
     env["PYTHONPATH"] = os.pathsep.join(filter(None, [root, env.get("PYTHONPATH", "")]))
     return env
@@ -81,7 +89,7 @@ class CommandRunner:
                     try:
                         await asyncio.wait_for(process.wait(), 2)
                     except TimeoutError:
-                        self._signal(signal.SIGKILL)
+                        self._kill()
                         await process.wait()
             if self.stop_task is not None:
                 self.stop_task.cancel()
@@ -101,19 +109,29 @@ class CommandRunner:
             try:
                 await asyncio.wait_for(process.wait(), 2)
             except TimeoutError:
-                self._signal(signal.SIGKILL)
+                self._kill()
 
     def _signal(self, sig: signal.Signals) -> None:
         process = self.process
         if process is None or process.returncode is not None:
             return
         try:
-            if os.name == "nt":
+            if sys.platform == "win32":
                 process.terminate()
             else:
                 os.killpg(process.pid, sig)
         except ProcessLookupError:
             pass
+
+    def _kill(self) -> None:
+        process = self.process
+        if process is None or process.returncode is not None:
+            return
+        with suppress(ProcessLookupError):
+            if sys.platform == "win32":
+                process.kill()
+            else:
+                os.killpg(process.pid, signal.SIGKILL)
 
 
 def run_terminal_command(args: list[str], workspace: Path) -> int:

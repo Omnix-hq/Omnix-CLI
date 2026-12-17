@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import os
+import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import TypeVar
 from uuid import UUID, uuid4
@@ -11,6 +15,8 @@ from uuid import UUID, uuid4
 from pydantic import BaseModel, ValidationError
 
 from omnix_cli.core.exceptions import (
+    BuildHistoryReadError,
+    BuildInProgressError,
     ProjectAlreadyInitializedError,
     ProjectNotInitializedError,
     ProjectStateValidationError,
@@ -45,6 +51,11 @@ from omnix_cli.schemas.repair import (
     RepairReport,
 )
 from omnix_cli.schemas.tasks import TaskPlan
+
+if sys.platform == "win32":
+    import msvcrt
+else:
+    import fcntl
 
 ModelT = TypeVar("ModelT", bound=BaseModel)
 
@@ -175,7 +186,11 @@ class StateManager:
     def save_memory(self, memory: ProjectMemory) -> None:
         """Validate and persist `project.memory.json`."""
 
-        self._write_model(self.memory_path, ProjectMemory.model_validate(memory))
+        self._write_model(
+            self.memory_path,
+            ProjectMemory.model_validate(memory),
+            exclude={"active_session_id"} if memory.active_session_id is None else None,
+        )
 
     def load_models(self) -> ModelsConfig:
         """Load and validate `models.json`."""
@@ -205,20 +220,26 @@ class StateManager:
         Unreadable or malformed artifact files are skipped, unless ``strict`` is
         true, in which case the first one raises ``ProjectStateValidationError``.
         """
+        artifacts, _ = self.list_artifacts_with_skips(strict=strict)
+        return artifacts
 
+    def list_artifacts_with_skips(self, *, strict: bool = False) -> tuple[list[Artifact], int]:
+        """List artifacts and count unreadable records skipped in non-strict mode."""
         if not self.artifacts_dir.exists():
-            return []
+            return [], 0
 
         artifacts: list[Artifact] = []
+        skipped = 0
         for path in self.artifacts_dir.glob("*.json"):
             try:
                 artifact = self._load_model(path, Artifact)
-                artifacts.append(artifact)
             except (ProjectStateValidationError, ProjectNotInitializedError):
                 if strict:
                     raise
-                continue
-        return sorted(artifacts, key=lambda a: a.generated_at, reverse=True)
+                skipped += 1
+            else:
+                artifacts.append(artifact)
+        return sorted(artifacts, key=lambda a: a.generated_at, reverse=True), skipped
 
     def load_artifact(self, artifact_id: str) -> Artifact | None:
         """Load a specific artifact by ID."""
@@ -493,6 +514,36 @@ class StateManager:
 
     # Build Management
 
+    @contextmanager
+    def build_lock(self) -> Iterator[None]:
+        """Hold exclusive build ownership until the descriptor is closed."""
+        path = self.build_dir / ".lock"
+        try:
+            self.build_dir.mkdir(parents=True, exist_ok=True)
+            # Retain the file so every process locks the same inode.
+            lock = path.open("a+b")
+        except OSError as exc:
+            raise ProjectStateValidationError(
+                f"Could not open build lock at {path}: {exc}"
+            ) from exc
+
+        with lock:
+            try:
+                if sys.platform == "win32":
+                    lock.seek(0)
+                    msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError as exc:
+                if exc.errno in {errno.EACCES, errno.EAGAIN}:
+                    raise BuildInProgressError(
+                        "A build is already running in this workspace. Wait for it to finish."
+                    ) from exc
+                raise ProjectStateValidationError(
+                    f"Could not acquire build lock at {path}: {exc}"
+                ) from exc
+            yield
+
     def get_next_build_run_id(self) -> str:
         """Return the next append-only autonomous build run ID."""
 
@@ -500,7 +551,7 @@ class StateManager:
 
         try:
             history = self.load_build_history()
-        except (ProjectNotInitializedError, ProjectStateValidationError):
+        except ProjectNotInitializedError:
             history = BuildHistory()
 
         for run in history.runs:
@@ -545,10 +596,18 @@ class StateManager:
     def load_build_history(self) -> BuildHistory:
         """Load the autonomous build history."""
 
-        if not self.build_history_path.exists():
-            msg = "Build history not found. Run 'omnix build \"<goal>\"' first."
-            raise ProjectNotInitializedError(msg)
-        return self._load_model(self.build_history_path, BuildHistory)
+        path = self.build_history_path
+        try:
+            return BuildHistory.model_validate_json(path.read_text(encoding="utf-8"))
+        except OSError as exc:
+            if isinstance(exc, FileNotFoundError) and not path.is_symlink():
+                msg = "Build history not found. Run 'omnix build \"<goal>\"' first."
+                raise ProjectNotInitializedError(msg) from exc
+            msg = f"Could not read build history at {path}. Check the file and its permissions."
+            raise BuildHistoryReadError(msg) from exc
+        except (UnicodeError, ValidationError) as exc:
+            msg = f"Invalid build history at {path}. Restore a valid copy before retrying."
+            raise BuildHistoryReadError(msg) from exc
 
     def save_final_project_package(self, package: FinalProjectPackage) -> None:
         """Persist the latest final project package and archive it by build run."""
@@ -582,6 +641,12 @@ class StateManager:
 
         try:
             return model_type.model_validate_json(path.read_text(encoding="utf-8"))
+        except UnicodeDecodeError as exc:
+            msg = (
+                f"Invalid UTF-8 in project state file {path}. "
+                "Restore a valid UTF-8 copy before retrying."
+            )
+            raise ProjectStateValidationError(msg) from exc
         except ValidationError as exc:
             msg = f"Invalid project state in {path}: {exc}"
             raise ProjectStateValidationError(msg) from exc
@@ -589,9 +654,11 @@ class StateManager:
             msg = f"Could not read project state from {path}: {exc}"
             raise ProjectStateValidationError(msg) from exc
 
-    def _write_model(self, path: Path, model: BaseModel) -> None:
+    def _write_model(
+        self, path: Path, model: BaseModel, *, exclude: set[str] | None = None
+    ) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
-        payload = model.model_dump(mode="json")
+        payload = model.model_dump(mode="json", exclude=exclude)
         encoded = json.dumps(payload, indent=2, sort_keys=False) + "\n"
         temporary_path = path.with_name(f".{path.name}.tmp")
 

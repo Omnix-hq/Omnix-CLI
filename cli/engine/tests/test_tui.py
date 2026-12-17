@@ -513,3 +513,43 @@ def test_interrupt_escalates_when_child_ignores_sigint(
         assert runner.process is None
 
     asyncio.run(scenario())
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows subprocess lifecycle coverage")
+@pytest.mark.parametrize("force", [False, True])
+def test_windows_cancellation_reaps_child_and_allows_another_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, force: bool
+) -> None:
+    from omnix_cli.tui import runner as module
+
+    def child_command(args: list[str], workspace: Path) -> list[str]:
+        script = (
+            "print('recovered', flush=True)"
+            if args
+            else "import time; print('ready', flush=True); time.sleep(60)"
+        )
+        return [sys.executable, "-u", "-c", script]
+
+    monkeypatch.setattr(module, "invocation", child_command)
+
+    async def scenario() -> None:
+        runner = CommandRunner()
+        output: list[str] = []
+        task = asyncio.create_task(runner.run([], tmp_path, output.append))
+        await eventually(lambda: "ready" in "".join(output))
+        process = runner.process
+        assert process is not None
+
+        if force:
+            runner._kill()
+        else:
+            runner.interrupt()
+
+        assert await asyncio.wait_for(task, 8) != 0
+        assert process.returncode is not None
+        assert runner.process is None
+        output.clear()
+        assert await asyncio.wait_for(runner.run(["recover"], tmp_path, output.append), 8) == 0
+        assert "recovered" in "".join(output)
+
+    asyncio.run(scenario())

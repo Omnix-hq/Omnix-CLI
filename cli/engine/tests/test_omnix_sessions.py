@@ -1,5 +1,7 @@
 import json
+import os
 import stat
+import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -209,7 +211,8 @@ def test_worker_runs_typed_build_once_and_keeps_replay_cursor_private(
     assert "content" not in str(manifest)
     assert "path" not in str(manifest).lower()
     history_path = tmp_path / ".project" / "omnix_remote_sessions.json"
-    assert stat.S_IMODE(history_path.stat().st_mode) == 0o600
+    if sys.platform != "win32":
+        assert stat.S_IMODE(history_path.stat().st_mode) == 0o600
     history = json.loads(history_path.read_text(encoding="utf-8"))
     assert history["sessions"][api.delivery["request"]["session_id"]]["terminal"] is True
 
@@ -536,3 +539,47 @@ def test_repair_artifacts_sync_digest_and_provenance_only(tmp_path: Path):
     assert manifest[0]["sha256"]
     assert "Private repair details" not in str(manifest)
     assert "private repaired source" not in str(manifest)
+
+
+def test_history_can_be_replaced_and_read_on_each_platform(tmp_path: Path) -> None:
+    state = StateManager(tmp_path)
+    first = {"sessions": {"one": {"sequence": 1}}}
+    latest = {"sessions": {"one": {"sequence": 2}}}
+
+    omnix_sessions._write_history(state, first)
+    omnix_sessions._write_history(state, latest)
+
+    assert omnix_sessions._read_history(state) == latest
+    assert not list(state.project_dir.glob(".omnix-remote-*"))
+    if sys.platform != "win32":
+        assert omnix_sessions._history_path(state).stat().st_mode & 0o777 == 0o600
+
+
+def test_failed_history_write_closes_temp_file_and_preserves_previous_state(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state = StateManager(tmp_path)
+    history = {"sessions": {"one": {"sequence": 1}}}
+    omnix_sessions._write_history(state, history)
+    descriptors: list[int] = []
+    original_mkstemp = omnix_sessions.tempfile.mkstemp
+
+    def capture_descriptor(*args, **kwargs):
+        descriptor, path = original_mkstemp(*args, **kwargs)
+        descriptors.append(descriptor)
+        return descriptor, path
+
+    def fail_serialization(*args, **kwargs):
+        raise OSError("simulated history write failure")
+
+    monkeypatch.setattr(omnix_sessions.tempfile, "mkstemp", capture_descriptor)
+    monkeypatch.setattr(omnix_sessions.json, "dump", fail_serialization)
+
+    with pytest.raises(OSError, match="simulated history write failure"):
+        omnix_sessions._write_history(state, {"sessions": {}})
+
+    assert omnix_sessions._read_history(state) == history
+    assert not list(state.project_dir.glob(".omnix-remote-*"))
+    assert len(descriptors) == 1
+    with pytest.raises(OSError):
+        os.fstat(descriptors[0])

@@ -6,9 +6,11 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
+from omnix_cli.cli.commands import tasks as task_commands
 from omnix_cli.cli.main import app
 from omnix_cli.core.settings import Settings
 from omnix_cli.core.state_manager import StateManager
+from omnix_cli.integrations.omnix_auth import OmnixAuthError
 from omnix_cli.providers.registry import ProviderRegistry
 from omnix_cli.schemas.tasks import AgentRole, TaskAssignedAgent, TaskPlan
 from tests.test_planner_agent import (
@@ -77,6 +79,59 @@ def test_tasks_command_displays_persisted_task_plan(tmp_path: Path) -> None:
     assert "Agent: database" in result.stdout
     assert "[HIGH] [PENDING] Create Contact API" in result.stdout
     assert "Depends On: Create Contact Schema" in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("scenario", "expected_status", "expected_requests"),
+    [
+        ("empty", "fetched", ["/status", "/tasks"]),
+        ("unavailable", "failed", ["/status", "/tasks"]),
+        ("unlinked", "skipped", ["/status"]),
+        ("signed_out", "skipped", ["/status"]),
+    ],
+)
+def test_tasks_json_reports_web_fetch_status(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    scenario: str,
+    expected_status: str,
+    expected_requests: list[str],
+) -> None:
+    StateManager(tmp_path).init_project(project_name="CRM")
+    assert runner.invoke(app, ["tasks", "add", "Local task", "-w", str(tmp_path)]).exit_code == 0
+    requests = []
+
+    class FakeApi:
+        closed = False
+
+        def request(self, method: str, path: str) -> dict[str, bool] | list[dict[str, str]]:
+            assert method == "GET"
+            requests.append(path)
+            if path == "/status":
+                if scenario == "signed_out":
+                    raise OmnixAuthError("Not logged in. Run `omnix login` first.")
+                return {"linked": scenario != "unlinked"}
+            assert path == "/tasks"
+            if scenario == "unavailable":
+                raise OmnixAuthError("Service unavailable", status_code=503)
+            return []
+
+        def close(self) -> None:
+            self.closed = True
+
+    fake_api = FakeApi()
+    monkeypatch.setattr(task_commands, "_api", lambda workspace: fake_api)
+
+    result = runner.invoke(app, ["tasks", "--workspace", str(tmp_path), "--json"])
+
+    assert result.exit_code == 0
+    assert result.stderr == ""
+    payload = json.loads(result.stdout)
+    assert payload["web_tasks_status"] == expected_status
+    assert payload["web_tasks"] == []
+    assert payload["local_tasks"][0]["title"] == "Local task"
+    assert requests == expected_requests
+    assert fake_api.closed
 
 
 def test_tasks_command_can_print_json(tmp_path: Path) -> None:

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 
 import httpx
@@ -25,7 +26,8 @@ def test_project_identity_is_stable_and_contains_no_credentials(tmp_path: Path) 
     assert first == second
     identity_path = manager.project_dir / "omnix_project.json"
     assert json.loads(identity_path.read_text(encoding="utf-8")) == {"project_id": first}
-    assert identity_path.stat().st_mode & 0o777 == 0o600
+    if sys.platform != "win32":
+        assert identity_path.stat().st_mode & 0o777 == 0o600
 
 
 def test_credential_store_refuses_unencrypted_file_backend(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import subprocess
+import sys
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -16,6 +19,7 @@ from omnix_cli.agents.planner.models import PlannerAgentResult
 from omnix_cli.agents.qa.models import QAAgentResult
 from omnix_cli.agents.repair.models import RepairAgentResult
 from omnix_cli.cli.main import app
+from omnix_cli.core.exceptions import OmnixError
 from omnix_cli.core.state_manager import StateManager
 from omnix_cli.orchestrator import AutonomousOrchestrator
 from omnix_cli.schemas.artifacts import Artifact, ArtifactType
@@ -460,6 +464,97 @@ def test_state_recovery_marks_interrupted_run_failed(tmp_path: Path) -> None:
     assert history.runs[1].outcome == BuildOutcome.SUCCESS
 
 
+def test_overlapping_build_is_rejected_only_in_the_active_workspace(tmp_path: Path) -> None:
+    async def run_builds() -> None:
+        state = StateManager(tmp_path / "first")
+        other = StateManager(tmp_path / "second")
+        at_architect = asyncio.Event()
+        release = asyncio.Event()
+
+        class PausedRunner(FakePhaseRunner):
+            async def run_architect(self) -> ArchitectAgentResult:
+                at_architect.set()
+                await release.wait()
+                return await super().run_architect()
+
+        first = AutonomousOrchestrator(state, phase_runner=PausedRunner(state, qa_scores=[95]))
+        rejected = AutonomousOrchestrator(
+            StateManager(state.workspace), phase_runner=FakePhaseRunner(state, qa_scores=[95])
+        )
+        independent = AutonomousOrchestrator(
+            other, phase_runner=FakePhaseRunner(other, qa_scores=[95])
+        )
+        active = asyncio.create_task(first.build("First build"))
+        try:
+            await asyncio.wait_for(at_architect.wait(), timeout=5)
+            report_path = state.build_runs_dir / "build_0001" / state.build_report_path.name
+            tracked = (state.build_report_path, state.build_history_path, report_path)
+            before = {path: path.read_bytes() for path in tracked}
+
+            with pytest.raises(OmnixError, match="already running in this workspace"):
+                await rejected.build("Overlapping build")
+            assert {path: path.read_bytes() for path in tracked} == before
+            assert (await independent.build("Independent build")).run_id == "build_0001"
+        finally:
+            release.set()
+            await asyncio.wait_for(active, timeout=5)
+
+        assert active.result().outcome == BuildOutcome.SUCCESS
+        history = state.load_build_history()
+        assert [(run.run_id, run.goal) for run in history.runs] == [("build_0001", "First build")]
+
+    asyncio.run(run_builds())
+
+
+def test_build_recovers_after_lock_owner_process_is_killed(tmp_path: Path) -> None:
+    state = _initialized_state(tmp_path)
+    ready = tmp_path / "ready"
+    script = """
+import sys
+from pathlib import Path
+
+from omnix_cli.core.state_manager import StateManager
+from omnix_cli.schemas.build import BuildReport, BuildStatus
+
+state = StateManager(Path(sys.argv[1]))
+with state.build_lock():
+    state.save_build_report(BuildReport(
+        run_id="build_0001", goal="Interrupted build", status=BuildStatus.RUNNING,
+    ))
+    (state.workspace / "ready").touch()
+    sys.stdin.read()
+"""
+    with subprocess.Popen(
+        [sys.executable, "-c", script, str(tmp_path)], stdin=subprocess.PIPE
+    ) as owner:
+        try:
+            deadline = time.monotonic() + 10
+            while not ready.exists():
+                assert owner.poll() is None and time.monotonic() < deadline
+                time.sleep(0.02)
+
+            result = CliRunner().invoke(app, ["build", "Overlapping build", "-w", str(tmp_path)])
+            assert result.exit_code == 1
+            assert "already running in this workspace" in result.stderr
+            assert state.load_build_report().status == BuildStatus.RUNNING
+        finally:
+            owner.kill()
+            owner.wait(timeout=5)
+
+    report = asyncio.run(
+        AutonomousOrchestrator(state, phase_runner=FakePhaseRunner(state, qa_scores=[95])).build(
+            "Replacement build"
+        )
+    )
+
+    assert report.run_id == "build_0002"
+    archive_path = state.build_runs_dir / "build_0001" / state.build_report_path.name
+    recovered = BuildReport.model_validate_json(archive_path.read_bytes())
+    assert recovered.goal == "Interrupted build"
+    assert recovered.status == BuildStatus.FAILED
+    assert [run.run_id for run in state.load_build_history().runs] == ["build_0001", "build_0002"]
+
+
 def test_build_cli_commands(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from omnix_cli.cli.commands import build as build_module
 
@@ -513,6 +608,83 @@ def test_build_cli_commands(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
     assert history_result.exit_code == 0, history_result.output
     assert "Build History" in history_result.output
     assert "Successful Builds:  1" in history_result.output
+
+
+def test_build_creates_and_appends_history(tmp_path: Path) -> None:
+    sm = _initialized_state(tmp_path)
+    orchestrator = AutonomousOrchestrator(sm, phase_runner=FakePhaseRunner(sm, qa_scores=[95]))
+
+    assert not sm.build_history_path.exists()
+    first = asyncio.run(orchestrator.build("First build"))
+    first_history = sm.load_build_history()
+    second = asyncio.run(orchestrator.build("Second build"))
+
+    assert first.run_id == "build_0001"
+    assert second.run_id == "build_0002"
+    history = sm.load_build_history()
+    assert history.runs[:1] == first_history.runs
+    assert [(run.run_id, run.outcome) for run in history.runs] == [
+        (first.run_id, BuildOutcome.SUCCESS),
+        (second.run_id, BuildOutcome.SUCCESS),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("invalid_history", "fail_on_read", "recovery_hint"),
+    [
+        pytest.param(None, 2, "Check the file and its permissions", id="initial-update"),
+        pytest.param(None, 3, "Check the file and its permissions", id="in-progress-update"),
+        pytest.param(b"{", None, "Restore a valid copy", id="invalid-json"),
+        pytest.param(b'{"runs": [42]}', None, "Restore a valid copy", id="invalid-schema"),
+        pytest.param(b"\xff", None, "Restore a valid copy", id="invalid-utf8"),
+    ],
+)
+def test_build_history_read_failure_preserves_index_and_reports(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    invalid_history: bytes | None,
+    fail_on_read: int | None,
+    recovery_hint: str,
+) -> None:
+    from omnix_cli.orchestrator import autonomous
+
+    sm = _initialized_state(tmp_path)
+    orchestrator = AutonomousOrchestrator(sm, phase_runner=FakePhaseRunner(sm, qa_scores=[95]))
+    asyncio.run(orchestrator.build("First build"))
+    asyncio.run(orchestrator.build("Second build"))
+    if invalid_history is not None:
+        sm.build_history_path.write_bytes(invalid_history)
+
+    def saved_reports() -> dict[Path, bytes]:
+        return {path: path.read_bytes() for path in sm.build_runs_dir.glob("*/*.json")}
+
+    original_index = sm.build_history_path.read_bytes()
+    original_reports = saved_reports()
+    read_text = Path.read_text
+    history_reads = 0
+
+    def read_with_failure(path: Path, *args: str, **kwargs: str) -> str:
+        nonlocal history_reads, original_index, original_reports
+        if path == sm.build_history_path:
+            history_reads += 1
+            if history_reads == fail_on_read:
+                original_index = path.read_bytes()
+                original_reports = saved_reports()
+                raise PermissionError("injected history read failure")
+        return read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read_with_failure)
+    monkeypatch.setattr(
+        autonomous, "DefaultBuildPhaseRunner", lambda state: FakePhaseRunner(state, qa_scores=[95])
+    )
+
+    result = CliRunner().invoke(app, ["build", "Third build", "-w", str(tmp_path)])
+
+    assert result.exit_code == 1, result.output
+    assert str(sm.build_history_path) in result.stderr
+    assert recovery_hint in result.stderr
+    assert sm.build_history_path.read_bytes() == original_index
+    assert saved_reports() == original_reports
 
 
 def test_build_status_without_report_fails(tmp_path: Path) -> None:

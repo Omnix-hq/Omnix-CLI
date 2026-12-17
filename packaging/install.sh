@@ -1,12 +1,19 @@
 #!/usr/bin/env sh
 set -eu
 
-repo="bibek200620/Omnix-CLI"
+repo="Omnix-hq/Omnix-CLI"
 system=$(uname -s)
 machine=$(uname -m)
 case "$system:$machine" in
   Darwin:arm64|Darwin:aarch64) target=macos-aarch64 ;;
   Linux:x86_64|Linux:amd64) target=linux-x86_64 ;;
+  Linux:arm64|Linux:aarch64)
+    if [ -z "${OMNIX_RELEASE_BASE_URL:-}" ]; then
+      printf 'Linux arm64 test installs require OMNIX_RELEASE_BASE_URL to point to a test release.\n' >&2
+      exit 1
+    fi
+    target=linux-aarch64
+    ;;
   *)
     printf 'Unsupported platform: %s/%s. Supported release builds: macOS arm64 and Linux x86_64.\n' "$system" "$machine" >&2
     exit 1
@@ -28,24 +35,36 @@ if [ -z "$python" ]; then
   exit 1
 fi
 
+if ! command -v curl >/dev/null 2>&1; then
+  printf 'curl is required to download the Omnix release.\n' >&2
+  exit 1
+fi
+
+release_base=${OMNIX_RELEASE_BASE_URL:-}
+if [ -z "$release_base" ]; then
+  release_root="https://github.com/$repo/releases"
+  tag_page=$(curl --fail --location --silent --show-error --head \
+    --output /dev/null --write-out '%{url_effective}' "$release_root/latest")
+  case "$tag_page" in
+    "$release_root/tag/"?*) release_base="$release_root/download/${tag_page#"$release_root/tag/"}" ;;
+    *)
+      printf 'Could not resolve a tagged Omnix release.\n' >&2
+      exit 1
+      ;;
+  esac
+fi
+
 data_home=${OMNIX_DATA_HOME:-${XDG_DATA_HOME:-"$HOME/.local/share"}}
 bin_dir=${OMNIX_BIN_DIR:-"$HOME/.local/bin"}
 install_dir="$data_home/omnix"
 stage="$data_home/omnix-install-$$"
 archive="omnix-$target.tar.gz"
-release_base=${OMNIX_RELEASE_BASE_URL:-"https://github.com/$repo/releases/latest/download"}
-asset="$release_base/$archive"
 mkdir -p "$data_home" "$bin_dir" "$stage"
 trap 'rm -rf "$stage"' EXIT
 
-if command -v curl >/dev/null 2>&1; then
-  curl --fail --location --silent --show-error "$asset" -o "$stage/$archive"
-  curl --fail --location --silent --show-error \
-    "$release_base/SHA256SUMS" -o "$stage/release-SHA256SUMS"
-else
-  printf 'curl is required to download the Omnix release.\n' >&2
-  exit 1
-fi
+curl --fail --location --silent --show-error "$release_base/$archive" -o "$stage/$archive"
+curl --fail --location --silent --show-error \
+  "$release_base/SHA256SUMS" -o "$stage/release-SHA256SUMS"
 grep " $archive$" "$stage/release-SHA256SUMS" > "$stage/archive-checksum"
 if command -v shasum >/dev/null 2>&1; then
   (cd "$stage" && shasum -a 256 -c archive-checksum)

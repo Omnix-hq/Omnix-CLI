@@ -102,3 +102,95 @@ def test_issues_sync_rejects_invalid_repository_before_connecting(
     assert result.exit_code == 2
     assert "omnix issues sync OWNER/REPOSITORY" in message
     assert "omnix issues sync acme/app" in message
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["issues", "link"],
+        ["issues", "link", ISSUE_ID],
+        ["issues", "link", ISSUE_ID, "--type", "task"],
+        ["issues", "link", ISSUE_ID, "--target-id", TARGET_ID],
+        ["issues", "link", "--type", "task", "--target-id", TARGET_ID],
+    ],
+)
+def test_issues_link_rejects_incomplete_arguments_before_connecting(
+    monkeypatch, tmp_path: Path, args: list[str]
+) -> None:
+    def fail_api(workspace: Path):
+        raise AssertionError("The Omnix client must not be created for invalid input.")
+
+    def fail_store(*args: object, **kwargs: object):
+        raise AssertionError("Credential store must not be initialized for invalid input.")
+
+    def fail_project_id(workspace: Path):
+        raise AssertionError("Workspace resolution must not run for invalid input.")
+
+    monkeypatch.setattr(issues, "_api", fail_api)
+    monkeypatch.setattr(issues, "CredentialStore", fail_store)
+    monkeypatch.setattr(issues, "project_id_for", fail_project_id)
+
+    result = CliRunner().invoke(app, [*args, "--workspace", str(tmp_path)])
+
+    plain = re.sub(r"\x1b\[[0-9;]*m", "", result.output)
+    message = " ".join(plain.replace("│", " ").split())
+    assert result.exit_code == 2
+    assert "omnix issues link ISSUE_ID --type TYPE --target-id ID" in message
+    assert "TYPE: task, decision, initiative" in message
+    # Incomplete input must not touch the workspace metadata.
+    assert not (tmp_path / ".project").exists()
+
+
+def test_issues_list_empty_response_prints_sync_hint_and_succeeds(
+    monkeypatch, tmp_path: Path
+) -> None:
+    class EmptyListApi(FakeApi):
+        def request(self, method: str, path: str, payload: dict | None = None):
+            self.requests.append((method, path, payload))
+            return []
+
+    fake = EmptyListApi()
+    monkeypatch.setattr(issues, "_api", lambda workspace: fake)
+
+    result = CliRunner().invoke(app, ["issues", "list", "--workspace", str(tmp_path)])
+
+    assert result.exit_code == 0, result.output
+    assert "Omnix GitHub Issues" in result.output
+    assert "No synced issues." in result.output
+    assert "omnix issues sync OWNER/REPOSITORY" in result.output
+
+
+def test_issues_list_service_error_returns_nonzero_without_empty_hint(
+    monkeypatch, tmp_path: Path
+) -> None:
+    class FailingListApi(FakeApi):
+        def request(self, method: str, path: str, payload: dict | None = None):
+            self.requests.append((method, path, payload))
+            raise issues.OmnixAuthError("Omnix service unavailable.", status_code=503)
+
+    fake = FailingListApi()
+    monkeypatch.setattr(issues, "_api", lambda workspace: fake)
+
+    result = CliRunner().invoke(app, ["issues", "list", "--workspace", str(tmp_path)])
+
+    assert result.exit_code != 0
+    assert "Omnix service unavailable." in result.output
+    assert "No synced issues." not in result.output
+    assert "omnix issues sync OWNER/REPOSITORY" not in result.output
+
+
+def test_issues_help_distinguishes_github_number_and_omnix_issue_id(monkeypatch) -> None:
+    def fail_api(workspace: Path):
+        raise AssertionError("Help must not call the Omnix API client.")
+
+    monkeypatch.setattr(issues, "_api", fail_api)
+    result = CliRunner().invoke(app, ["issues", "--help"])
+
+    plain = re.sub(r"\x1b\[[0-9;]*m", "", result.output)
+    normalized = " ".join(plain.replace("│", " ").split())
+    assert result.exit_code == 0, result.output
+    assert "example/repo #42" in normalized
+    assert "11111111-2222-3333-4444-555555555555" in normalized
+    assert "not the GitHub #number" in normalized
+    assert "accepted by `omnix issues link`" in normalized
+    assert "--type task --target-id TASK_ID" in normalized

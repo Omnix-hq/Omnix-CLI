@@ -6,11 +6,15 @@
 Turn a software goal into an architecture, a task plan, generated artifacts,
 and a quality report from your terminal.
 
-[![Latest release](https://img.shields.io/github/v/release/bibek200620/Omnix-CLI)](https://github.com/bibek200620/Omnix-CLI/releases/latest) [![CLI checks](https://github.com/bibek200620/Omnix-CLI/actions/workflows/cli-checks.yml/badge.svg?branch=main)](https://github.com/bibek200620/Omnix-CLI/actions/workflows/cli-checks.yml) [![MIT license](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+[![Latest release](https://img.shields.io/github/v/release/Omnix-hq/Omnix-CLI)](https://github.com/Omnix-hq/Omnix-CLI/releases/latest) [![CLI checks](https://github.com/Omnix-hq/Omnix-CLI/actions/workflows/cli-checks.yml/badge.svg?branch=main)](https://github.com/Omnix-hq/Omnix-CLI/actions/workflows/cli-checks.yml) [![MIT license](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-[Install](#install) · [Quickstart](#start-a-workspace) · [Commands](#command-guide) · [Workflow](#how-omnix-handles-work) · [Contribute](CONTRIBUTING.md) · [Website](https://www.omni-x.co.in/cli)
+[Install](#install) · [Quickstart](#start-a-workspace) · [Commands](#command-guide) · [Workflow](#how-omnix-handles-work) · [Contribute](CONTRIBUTING.md) · [Website](https://omnix-cli.site)
 
 </div>
+
+## Part of the Omnix ecosystem
+
+Omnix CLI runs AI-assisted engineering workflows locally. Link it to the [hosted Omnix workspace](https://www.omni-x.co.in/) to publish selected tasks and decisions. You can also launch it from [Omnix App](https://github.com/bibek200620/Omnix-App) in a paired [Omux](https://omux.site) terminal on your Mac. [Explore the Omnix ecosystem](https://www.omni-x.co.in/ecosystem).
 
 ![Omnix CLI welcome screen with the blue OX logo in a fresh workspace](docs/assets/omnix-welcome.png)
 
@@ -22,10 +26,13 @@ The native package supports **macOS on Apple silicon** and **Linux x86-64**
 and installs its Python dependencies in an isolated environment.
 
 ```sh
-curl -fL https://github.com/bibek200620/Omnix-CLI/releases/latest/download/install.sh -o omnix-install.sh
+curl -fL https://github.com/Omnix-hq/Omnix-CLI/releases/latest/download/install.sh -o omnix-install.sh
 sh omnix-install.sh
 omnix --version
 ```
+
+To upgrade, run the installer again. It replaces the application runtime and
+preserves workspace data.
 
 The launcher is installed in `~/.local/bin`. See the
 [packaging guide](packaging/README.md) for PATH, upgrade, uninstall, and
@@ -35,7 +42,7 @@ source archive for environments that manage the engine separately.
 ### Build from source
 
 ```sh
-git clone https://github.com/bibek200620/Omnix-CLI.git
+git clone https://github.com/Omnix-hq/Omnix-CLI.git
 cd Omnix-CLI
 uv sync --project cli/engine --frozen
 cargo build --locked --release --manifest-path cli/terminal/Cargo.toml
@@ -70,7 +77,11 @@ Before reinitializing an existing workspace, see [what `omnix init --force` rese
 
 Inside the terminal, type `/` to find commands. Use the arrow keys to select a
 command, Enter or Tab to insert it, and Enter to run it. Type a normal message
-to talk to the Master Agent. Use `omnix tui --plain` for a linear transcript.
+to talk to the Master Agent. In the native prompt, Left and Right move by whole
+characters, and Backspace and Delete remove them whole, including accented
+letters and joined emoji. Use `omnix tui --plain` for a linear transcript.
+When piping commands into plain mode, add `--fail-on-error` to stop at the first
+failed request and return a nonzero exit status.
 
 <details>
 <summary>See command discovery and workspace setup in the running app</summary>
@@ -93,13 +104,47 @@ with a model available to your account:
 
 ```sh
 omnix config --set "master=openai:<your-model-id>"
+omnix models
 omnix ping master
 omnix chat "Help me define the first milestone for this project."
 ```
 
+Explicit provider names are validated locally against the registered provider
+list before saving and normalized to lowercase (for example, `OpenAI:synthetic-model-v1`
+saves as `openai` with `synthetic-model-v1`, whereas a typo like `opneai:synthetic-model-v1`
+fails without altering saved roles). Once a role has a provider, a model-only
+update (`omnix config --set "master=synthetic-model-v2"`) updates the model while
+retaining its existing provider. Inspect saved roles locally without contacting a
+provider using `omnix models` (or `omnix models --json`).
+
 `ping` and `chat` contact the configured provider. Use `omnix models` to see
 role assignments and `omnix config --help` for configuration options. Linking an
 Omnix account is a separate setup step for workspace features.
+
+See [Configure providers by role](docs/providers.md) for each registered
+provider's key variable, current adapter support, and local troubleshooting.
+
+### Open an existing workspace
+
+To work with an existing initialized workspace without leaving its parent
+directory, pass `--workspace` with a quoted path. Place `--workspace` after a
+subcommand name (such as `omnix memory`), or pass it directly to `omnix` to open
+the terminal:
+
+```sh
+pwd
+omnix blueprint --workspace "my app"
+omnix memory --workspace "my app"
+omnix --workspace "my app"
+```
+
+`pwd` stays in the parent directory while Omnix reads `"my app/.project/"` with
+no provider keys required. Confirm it opened the intended workspace by checking
+the `Project Name` in `omnix blueprint` or the project details and workspace
+path in the terminal header and `/context`.
+You do not need to run `omnix init` again to open an existing workspace; if you
+are considering reinitializing one, read
+[the workspace reset guide](docs/reset-workspace.md) first.
 
 ## How Omnix handles work
 
@@ -150,7 +195,7 @@ apply changes or run your application's tests.
 | Start and configure a workspace | `omnix init`, `omnix config`, `omnix models`, `omnix ping ROLE` |
 | Discuss or inspect project context | `omnix chat "message"`, `omnix memory`, `omnix goals`, `omnix decisions` |
 | Create and inspect architecture | `omnix architect`, `omnix blueprint` |
-| Plan and run engineering tasks | `omnix plan`, `omnix tasks`, `omnix execute TASK_ID`, `omnix execute-all`, `omnix execution` |
+| Plan and run engineering tasks | `omnix plan`, `omnix tasks [--json]`, `omnix execute TASK_ID`, `omnix execute-all`, `omnix execution` |
 | Integrate and inspect outputs | `omnix integrate`, `omnix integration`, `omnix artifacts`, [`omnix artifacts --json`](docs/artifact-json.md), `omnix artifact ARTIFACT_ID` |
 | Check quality and repair issues | `omnix qa`, `omnix quality`, `omnix repair`, `omnix repairs` |
 | Run the complete pipeline | `omnix build "goal"`, `omnix build-status`, `omnix builds` |
@@ -161,6 +206,26 @@ Run `omnix COMMAND --help` for flags and examples. The
 [terminal reference](cli/engine/docs/TUI.md) covers shortcuts and the
 [Omnix integration contract](cli/engine/docs/omnix-integration-v1.md) covers linked
 workspaces, GitHub issues, and publishing tasks and decisions.
+Scripts can use `omnix tasks --json` and check `web_tasks_status` for
+`fetched`, `skipped`, or `failed`.
+
+## GitHub issues in a linked workspace
+
+This source branch includes issue commands. Check availability with `omnix issues --help`. Run `omnix login` and `omnix link`, then have a workspace manager connect GitHub in Omnix. Replace the placeholders below with your repository and Omnix record IDs.
+
+```sh
+omnix issues sync OWNER/REPOSITORY
+omnix issues list --repository OWNER/REPOSITORY
+omnix issues link ISSUE_ID --type task --target-id TASK_ID
+```
+
+Use the synced issue ID from the list. Sync and link require `workspace:write`. See the [integration guide](cli/engine/docs/omnix-integration-v1.md) for device access and linking.
+
+If `omnix tasks` or `omnix decisions` reports malformed local records, the
+error names `.project/cli_records.json` and leaves it unchanged for recovery.
+If `omnix build` or `omnix builds` reports a history error, check the permissions
+on `.project/build/build_history.json` or restore a valid copy before retrying.
+Per-run reports remain under `.project/build/build_runs/`.
 
 ## Repository and support
 
@@ -175,8 +240,8 @@ The CLI has one command, `omnix`. For contributions, choose the area that owns t
 Read the [architecture notes](docs/architecture.md) and
 [contribution guide](CONTRIBUTING.md). Contributor pull requests to `main`
 require maintainer approval. Thank you to the
-[contributors](https://github.com/bibek200620/Omnix-CLI/blob/contributor-credits/CONTRIBUTORS.md)
+[contributors](https://github.com/Omnix-hq/Omnix-CLI/blob/contributor-credits/CONTRIBUTORS.md)
 who have helped improve Omnix CLI. Report problems in
-[GitHub Issues](https://github.com/bibek200620/Omnix-CLI/issues) or follow the
+[GitHub Issues](https://github.com/Omnix-hq/Omnix-CLI/issues) or follow the
 [security policy](SECURITY.md) for private reports. The project uses the
 [MIT license](LICENSE).

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "omnix-cli"
-version = "0.2.0"
+version = "0.2.1"
 description = "Agent-first Omnix CLI orchestration platform"
 readme = "README.md"
 license = "MIT"
@@ -30,9 +30,9 @@ dev = [
 ]
 
 [project.urls]
-Homepage = "https://www.omni-x.co.in/cli"
-Repository = "https://github.com/bibek200620/Omnix-CLI"
-Issues = "https://github.com/bibek200620/Omnix-CLI/issues"
+Homepage = "https://omnix-cli.site"
+Repository = "https://github.com/Omnix-hq/Omnix-CLI"
+Issues = "https://github.com/Omnix-hq/Omnix-CLI/issues"
 
 [project.scripts]
 omnix = "omnix_cli.cli.main:app"

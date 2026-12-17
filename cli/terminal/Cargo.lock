@@ -388,13 +388,14 @@ dependencies = [
 
 [[package]]
 name = "omnix-tui"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "crossterm",
  "ratatui",
  "serde",
  "serde_json",
  "tempfile",
+ "unicode-segmentation",
  "unicode-width",
 ]
 

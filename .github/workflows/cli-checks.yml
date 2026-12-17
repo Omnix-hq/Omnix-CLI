@@ -17,10 +17,12 @@ concurrency:
 
 jobs:
   engine:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     strategy:
+      fail-fast: false
       matrix:
+        os: [ubuntu-latest, windows-latest]
         python: ["3.12", "3.14"]
     defaults:
       run:
@@ -34,7 +36,73 @@ jobs:
           python-version: ${{ matrix.python }}
       - run: python -m pip install uv==0.11.22
       - run: uv sync --frozen --extra dev
-      - run: cmp LICENSE ../../LICENSE
+      - run: python -c "from pathlib import Path; assert Path('LICENSE').read_bytes() == Path('../../LICENSE').read_bytes()"
       - run: uv run --frozen ruff check omnix_cli tests
       - run: uv run --frozen mypy omnix_cli
       - run: uv run --frozen pytest -q
+
+  native-windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+      - run: python -m pip install uv==0.11.22
+      - run: uv sync --project cli/engine --frozen
+      - run: rustup toolchain install stable --profile minimal --component rustfmt
+      - run: cargo +stable fmt --manifest-path cli/terminal/Cargo.toml --check
+      - run: cargo +stable test --locked --manifest-path cli/terminal/Cargo.toml
+      - run: cargo +stable build --locked --release --manifest-path cli/terminal/Cargo.toml
+      - name: Verify the native Windows launcher
+        run: |
+          [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+          $env:OMNIX_PYTHON = (Resolve-Path cli/engine/.venv/Scripts/python.exe).Path
+          $launcher = (Resolve-Path cli/terminal/target/release/omnix.exe).Path
+          & $launcher --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $launcher --help
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $workspace = Join-Path (Join-Path $env:RUNNER_TEMP "Omnix Projects") "Café"
+          $projectName = "Café workspace smoke"
+          & $launcher init --workspace "$workspace" --project-name "$projectName"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $blueprintPath = Join-Path $workspace ".project/project.blueprint.json"
+          if (-not (Test-Path -LiteralPath $blueprintPath -PathType Leaf)) {
+            throw "Expected blueprint was not created at $blueprintPath"
+          }
+          $blueprint = Get-Content -LiteralPath $blueprintPath -Raw -Encoding UTF8 | ConvertFrom-Json -ErrorAction Stop
+          if ($blueprint.project_name -cne $projectName) {
+            throw "Expected project_name '$projectName' in $blueprintPath. Got '$($blueprint.project_name)'."
+          }
+          Write-Host "Verified blueprint path and project_name: $blueprintPath"
+
+          $commands = @('/blueprint', '/exit')
+          $explicit = $commands | & $launcher tui --plain --workspace "$workspace"
+          if ($LASTEXITCODE -ne 0 -or $explicit -cnotcontains $projectName -or
+              $explicit -cnotcontains 'Command exited with status 0.') {
+            throw "Could not reopen the blueprint through --workspace. Output: $explicit"
+          }
+          Push-Location -LiteralPath $workspace
+          try {
+            $implicit = $commands | & $launcher tui --plain
+            if ($LASTEXITCODE -ne 0) { throw "Could not reopen from the workspace. Output: $implicit" }
+          } finally {
+            Pop-Location
+          }
+          if (($implicit -join "`n") -cne ($explicit -join "`n")) {
+            throw "Opening from the workspace produced different output. Output: $implicit"
+          }
+          Write-Host "Both launch methods reopened the '$projectName' blueprint."
+
+          $missing = Join-Path $workspace "Missing Café"
+          $PSNativeCommandUseErrorActionPreference = $false
+          $errorText = & $launcher tui --plain --workspace "$missing" 2>&1 | Out-String
+          if ($LASTEXITCODE -eq 0 -or -not $errorText.Contains("Could not open workspace '$missing'")) {
+            throw "Expected a startup error naming '$missing'. Output: $errorText"
+          }
+          Write-Host "Invalid launch reported the supplied path: $missing"
+          exit 0

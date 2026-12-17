@@ -6,6 +6,7 @@ from pathlib import Path
 from typer.testing import CliRunner
 
 from omnix_cli.cli.main import app
+from omnix_cli.core.state_manager import StateManager
 from omnix_cli.schemas.models import ModelsConfig
 from omnix_cli.schemas.tasks import AgentRole
 
@@ -114,3 +115,34 @@ def test_models_command_json_output_has_no_hint(tmp_path: Path) -> None:
     assert "Run `omnix config --help`" not in result.stdout
     payload = json.loads(result.stdout)
     assert payload == ModelsConfig.model_validate(payload).model_dump(mode="json")
+
+
+def test_models_command_reports_invalid_utf8_without_traceback(tmp_path: Path) -> None:
+    runner.invoke(app, ["init", "--workspace", str(tmp_path)])
+    models_path = StateManager(tmp_path).models_path
+    invalid = b'{"master": "\xff"}'
+    models_path.write_bytes(invalid)
+
+    result = runner.invoke(app, ["models", "--workspace", str(tmp_path), "--json"])
+
+    assert result.exit_code != 0
+    assert result.stdout == ""
+    assert str(models_path) in result.stderr
+    assert "Invalid UTF-8" in result.stderr
+    assert "Traceback" not in result.stderr
+    assert models_path.read_bytes() == invalid
+
+
+def test_reject_unknown_provider_without_partial_write(tmp_path: Path) -> None:
+    assert runner.invoke(app, ["init", "--workspace", str(tmp_path)]).exit_code == 0
+    args = ["config", "--workspace", str(tmp_path)]
+    assert runner.invoke(app, [*args, "--set", "master=OpenAI:original"]).exit_code == 0
+    path = tmp_path / ".project" / "models.json"
+    before = path.read_bytes()
+    result = runner.invoke(
+        app, [*args, "--set", "master=updated", "--set", "frontend=opneai:bad"]
+    )
+    assert result.exit_code == 1
+    assert "Unknown provider 'opneai'" in result.stderr
+    assert "openai" in result.stderr
+    assert path.read_bytes() == before
