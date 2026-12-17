@@ -105,6 +105,8 @@ class MemoryManager:
         """Return recent conversations in chronological order."""
 
         memory = self.load_memory()
+        if limit <= 0:
+            return []
         return memory.conversations[-limit:]
 
     def get_goals(self, status: GoalStatus | None = None) -> list[ProjectGoal]:
@@ -122,6 +124,8 @@ class MemoryManager:
         decisions = list(memory.decisions)
         if limit is None:
             return decisions
+        if limit <= 0:
+            return []
         return decisions[-limit:]
 
     def record_agent_output(
