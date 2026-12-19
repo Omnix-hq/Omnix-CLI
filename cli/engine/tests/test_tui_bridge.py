@@ -56,3 +56,35 @@ def test_bridge_new_and_resume_preserve_account_identity_and_model_settings(
     ]
     assert state.omnix_project_path.read_bytes() == identity_before
     assert state.models_path.read_bytes() == models_before
+
+
+def test_diff_rows_preserves_lines_starting_with_double_plus_or_minus() -> None:
+    rows, added, removed = bridge_module._diff_rows("--old\nkeep", "++new\nkeep")
+
+    assert (added, removed) == (1, 1)
+    assert rows[0]["kind"] == "hunk"
+    assert rows[1:] == [
+        {"kind": "removed", "old_line": 1, "text": "--old"},
+        {"kind": "added", "new_line": 1, "text": "++new"},
+        {"kind": "context", "old_line": 2, "new_line": 2, "text": "keep"},
+    ]
+
+
+def test_diff_rows_skips_file_headers_across_multiple_hunks() -> None:
+    before_lines = ["--first", *(f"line {i}" for i in range(2, 11)), "---end"]
+    after_lines = ["++first", *(f"line {i}" for i in range(2, 11)), "+++end"]
+
+    rows, added, removed = bridge_module._diff_rows(
+        "\n".join(before_lines),
+        "\n".join(after_lines),
+    )
+
+    hunks = [row for row in rows if row["kind"] == "hunk"]
+    assert len(hunks) == 2
+    assert (added, removed) == (2, 2)
+    assert all(not row["text"].startswith("--- ") for row in rows if row["kind"] != "hunk")
+    assert all(not row["text"].startswith("+++ ") for row in rows if row["kind"] != "hunk")
+    assert {"kind": "removed", "old_line": 1, "text": "--first"} in rows
+    assert {"kind": "added", "new_line": 1, "text": "++first"} in rows
+    assert {"kind": "removed", "old_line": 11, "text": "---end"} in rows
+    assert {"kind": "added", "new_line": 11, "text": "+++end"} in rows

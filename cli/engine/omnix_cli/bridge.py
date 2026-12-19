@@ -321,6 +321,7 @@ def _diff_rows(before: str, after: str) -> tuple[list[dict[str, Any]], int, int]
     rows: list[dict[str, Any]] = []
     old_line = new_line = 0
     added = removed = 0
+    in_hunk = False
     for line in unified:
         if line.startswith("@@"):
             import re
@@ -329,17 +330,18 @@ def _diff_rows(before: str, after: str) -> tuple[list[dict[str, Any]], int, int]
             if match:
                 old_line, new_line = map(int, match.groups())
                 rows.append({"kind": "hunk", "text": line})
-        elif line.startswith("+++") or line.startswith("---"):
+                in_hunk = True
+        elif not in_hunk and (line.startswith("+++") or line.startswith("---")):
             continue
-        elif line.startswith("+"):
+        elif in_hunk and line.startswith("+"):
             rows.append({"kind": "added", "new_line": new_line, "text": line[1:]})
             added += 1
             new_line += 1
-        elif line.startswith("-"):
+        elif in_hunk and line.startswith("-"):
             rows.append({"kind": "removed", "old_line": old_line, "text": line[1:]})
             removed += 1
             old_line += 1
-        elif line.startswith(" "):
+        elif in_hunk and line.startswith(" "):
             rows.append(
                 {
                     "kind": "context",
