@@ -12,6 +12,7 @@ the pull requests they authored that merged into `main`.
 | Thanks again, [@aaditya1305](https://github.com/aaditya1305)! | 3 |
 | Thanks again, [@yaswanth-15](https://github.com/yaswanth-15)! | 3 |
 | Thanks again, [@chenxiaokeng666-prog](https://github.com/chenxiaokeng666-prog)! | 2 |
+| Thanks again, [@techkayacodes](https://github.com/techkayacodes)! | 2 |
 | Thanks, [@abdulrehman1978](https://github.com/abdulrehman1978), for your first contribution! | 1 |
 | Thanks, [@amirplop](https://github.com/amirplop), for your first contribution! | 1 |
 | Thanks, [@ayushpaul26](https://github.com/ayushpaul26), for your first contribution! | 1 |
@@ -22,4 +23,3 @@ the pull requests they authored that merged into `main`.
 | Thanks, [@kr-subh](https://github.com/kr-subh), for your first contribution! | 1 |
 | Thanks, [@qorud02](https://github.com/qorud02), for your first contribution! | 1 |
 | Thanks, [@raushan23raj](https://github.com/raushan23raj), for your first contribution! | 1 |
-| Thanks, [@techkayacodes](https://github.com/techkayacodes), for your first contribution! | 1 |
