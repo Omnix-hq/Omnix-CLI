@@ -33,7 +33,7 @@ use ratatui::{
 };
 use serde::Deserialize;
 use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use unicode_width::UnicodeWidthStr;
 
 #[derive(Clone)]
 struct Command {
@@ -2095,13 +2095,13 @@ fn truncate_cells(text: &str, max_width: usize) -> String {
     }
     let target = max_width.saturating_sub(1);
     let mut result = String::new();
-    for character in text.chars() {
-        if UnicodeWidthStr::width(result.as_str()) + UnicodeWidthChar::width(character).unwrap_or(0)
-            > target
-        {
+    let mut used = 0;
+    for grapheme in text.graphemes(true) {
+        used += UnicodeWidthStr::width(grapheme);
+        if used > target {
             break;
         }
-        result.push(character);
+        result.push_str(grapheme);
     }
     result.push('…');
     result
@@ -2687,5 +2687,37 @@ mod tests {
             .unwrap();
 
         assert_eq!(parsed.workspace, path.canonicalize().unwrap());
+    }
+
+    #[test]
+    fn truncate_cells_clips_at_grapheme_boundaries() {
+        let family = "👨\u{200d}👩\u{200d}👧\u{200d}👦";
+        let accented = "e\u{301}";
+        let cases = [
+            // (text, max_width, expected)
+            ("abc", 5, "abc"),
+            ("abc", 0, ""),
+            ("abcdef", 4, "abc…"),
+            (&format!("{family}{family}"), 3, &format!("{family}…")),
+            (&format!("ab{family}"), 3, "ab…"),
+            (
+                &format!("{accented}{accented}{accented}"),
+                2,
+                &format!("{accented}…"),
+            ),
+            (
+                &format!("{accented}{accented}"),
+                2,
+                &format!("{accented}{accented}"),
+            ),
+            ("界界界", 4, "界…"),
+            ("界界界", 3, "界…"),
+            ("界界界", 1, "…"),
+        ];
+        for (text, max_width, expected) in cases {
+            let actual = truncate_cells(text, max_width);
+            assert_eq!(actual, expected, "text={text:?} width={max_width}");
+            assert!(UnicodeWidthStr::width(actual.as_str()) <= max_width);
+        }
     }
 }
