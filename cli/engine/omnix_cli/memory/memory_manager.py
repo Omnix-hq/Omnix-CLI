@@ -157,10 +157,16 @@ class MemoryManager:
         return None
 
     def _next_goal_id(self, memory: ProjectMemory) -> str:
-        return f"goal_{len(memory.goals) + 1:03d}"
+        return self._next_id("goal", {goal.id for goal in memory.goals})
 
     def _next_decision_id(self, memory: ProjectMemory) -> str:
-        return f"decision_{len(memory.decisions) + 1:03d}"
+        return self._next_id("decision", {decision.id for decision in memory.decisions})
+
+    def _next_id(self, prefix: str, used: set[str]) -> str:
+        number = len(used) + 1
+        while f"{prefix}_{number:03d}" in used:
+            number += 1
+        return f"{prefix}_{number:03d}"
 
     def _normalize_lookup(self, value: str) -> str:
         return " ".join(value.casefold().split())
