@@ -226,7 +226,7 @@ def project_context(workspace: Path) -> tuple[str, str, str]:
             f"Context\n{len(memory.goals)} goals\n{len(memory.decisions)} decisions\n"
             f"{len(memory.conversations)} messages\n\n"
             "Storage\n.project/\n\n"
-            "Specialists\nExplicit invocation\n\n"
+            "Specialists\nModel-routed builds or explicit commands\n\n"
             "Providers\nConfiguration is not a live connection check.\n\n"
             "Account\nUse /status to check."
         )

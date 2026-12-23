@@ -11,15 +11,28 @@ import typer
 
 from omnix_cli.agents.master import MasterAgent
 from omnix_cli.core.exceptions import OmnixError
+from omnix_cli.core.preview import manage_preview
 from omnix_cli.core.state_manager import StateManager
 from omnix_cli.memory.memory_manager import MemoryManager
 
 
 def chat_command(
     message: Annotated[
-        str | None,
+        list[str] | None,
         typer.Argument(help="Message to send to the Master Agent."),
     ] = None,
+    start_preview: Annotated[
+        bool, typer.Option("--start-preview", help="Start or reuse a project preview.")
+    ] = False,
+    preview_status: Annotated[
+        bool, typer.Option("--preview-status", help="Show this project's running previews.")
+    ] = False,
+    port: Annotated[
+        int | None, typer.Option("--port", min=1024, max=65535, help="Select a preview port.")
+    ] = None,
+    stop_preview: Annotated[
+        bool, typer.Option("--stop-preview", help="Stop workspace previews without a model.")
+    ] = False,
     workspace: Annotated[
         Path,
         typer.Option(
@@ -32,7 +45,26 @@ def chat_command(
 ) -> None:
     """Send a message to the state-aware Master Agent."""
 
-    if message is None and sys.stdin.isatty() and sys.stdout.isatty():
+    actions = [
+        action
+        for enabled, action in (
+            (start_preview, "start_preview"),
+            (preview_status, "preview_status"),
+            (stop_preview, "stop_preview"),
+        )
+        if enabled
+    ]
+    if actions or port is not None:
+        if message or len(actions) != 1:
+            raise typer.BadParameter("Choose one preview option without a chat message.")
+        try:
+            typer.echo(manage_preview(workspace.resolve(), actions[0], port))
+        except (OSError, ValueError) as exc:
+            typer.secho(str(exc), fg=typer.colors.RED, err=True)
+            raise typer.Exit(1) from exc
+        return
+
+    if not message and sys.stdin.isatty() and sys.stdout.isatty():
         from omnix_cli.cli.commands.tui import open_terminal
 
         open_terminal(workspace)
@@ -40,9 +72,12 @@ def chat_command(
 
     state_manager = StateManager(workspace)
     memory_manager = MemoryManager(state_manager)
-    master_agent = MasterAgent(memory_manager)
+    master_agent = MasterAgent(
+        memory_manager,
+        progress_callback=lambda text: typer.echo(f"[build] {text}"),
+    )
 
-    user_message = message if message is not None else typer.prompt("You")
+    user_message = " ".join(message) if message else typer.prompt("You")
 
     try:
         response = asyncio.run(master_agent.handle_message(user_message))
@@ -54,3 +89,5 @@ def chat_command(
         raise typer.Exit(1) from exc
 
     typer.echo(response)
+    if master_agent.action_failed:
+        raise typer.Exit(1)

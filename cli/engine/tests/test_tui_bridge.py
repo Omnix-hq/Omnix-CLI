@@ -88,3 +88,11 @@ def test_diff_rows_skips_file_headers_across_multiple_hunks() -> None:
     assert {"kind": "added", "new_line": 1, "text": "++first"} in rows
     assert {"kind": "removed", "old_line": 11, "text": "---end"} in rows
     assert {"kind": "added", "new_line": 11, "text": "+++end"} in rows
+
+
+@pytest.mark.parametrize("message", ["--help", "--workspace", "--stop-preview", "-why?"])
+def test_chat_text_is_never_a_cli_option(tmp_path: Path, message: str) -> None:
+    bridge = Bridge(tmp_path)
+    assert bridge._command_args(message) == ["chat", "--", message]
+    assert bridge._command_args("//help") == ["chat", "--", "/help"]
+    assert bridge._command_args("/chat --help") == ["chat", "--help"]

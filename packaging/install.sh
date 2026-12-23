@@ -6,6 +6,13 @@ system=$(uname -s)
 machine=$(uname -m)
 case "$system:$machine" in
   Darwin:arm64|Darwin:aarch64) target=macos-aarch64 ;;
+  Darwin:x86_64)
+    # Only local verification fixtures on Intel can select the universal launcher.
+    case "${OMNIX_RELEASE_BASE_URL:-}" in
+      file://*) target=macos-aarch64 ;;
+      *) printf 'Public macOS installs require Apple silicon.\n' >&2; exit 1 ;;
+    esac
+    ;;
   Linux:x86_64|Linux:amd64) target=linux-x86_64 ;;
   Linux:arm64|Linux:aarch64)
     if [ -z "${OMNIX_RELEASE_BASE_URL:-}" ]; then

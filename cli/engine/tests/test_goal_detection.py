@@ -1,18 +1,17 @@
 from __future__ import annotations
 
-from omnix_cli.agents.master.memory_manager import detect_goal
+from omnix_cli.agents.master.intent import parse_decision
+from omnix_cli.agents.master.models import Build, Reply
 
 
-def test_detect_goal_from_direct_build_request() -> None:
-    assert detect_goal("Build a CRM platform") == "Build a CRM platform"
+def test_goal_can_be_recorded_without_being_executed() -> None:
+    decision = parse_decision('{"action":"reply","goal":"Mobile app","text":"Saved."}')
+    assert isinstance(decision, Reply)
+    assert decision.goal == "Mobile app"
 
 
-def test_detect_goal_from_intent_phrase() -> None:
-    assert (
-        detect_goal("I want to create a hotel booking application.")
-        == "Create a hotel booking application"
-    )
-
-
-def test_detect_goal_ignores_project_questions() -> None:
-    assert detect_goal("What are we building?") is None
+def test_build_requires_an_explicit_model_action() -> None:
+    decision = parse_decision('{"action":"build","goal":"Offline mode"}')
+    assert isinstance(decision, Build)
+    assert decision.goal == "Offline mode"
+    assert isinstance(parse_decision('Example: {"action":"build","goal":"app"}'), Reply)

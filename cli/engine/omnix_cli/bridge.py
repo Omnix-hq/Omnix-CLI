@@ -135,7 +135,7 @@ class Bridge:
         if text.startswith("//"):
             return ["chat", "--", text[1:]]
         if not text.startswith("/"):
-            return ["chat", text]
+            return ["chat", "--", text]
         command_text = text[1:].strip()
         command = command_path(self.commands, command_text)
         if command is None:
@@ -186,7 +186,8 @@ class Bridge:
                 self.emit({"event": "handoff", "id": request_id, "argv": argv})
                 return
             before = artifact_snapshot(self.workspace)
-            self.emit({"event": "started", "id": request_id, "command": " ".join(args[:2])})
+            label = "chat" if args[0] == "chat" else " ".join(args[:2])
+            self.emit({"event": "started", "id": request_id, "command": label})
             process = await asyncio.create_subprocess_exec(
                 *argv,
                 cwd=self.workspace,

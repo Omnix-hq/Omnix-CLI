@@ -52,8 +52,17 @@ Phase 3 is implemented. It provides:
 - `omnix blueprint`
 
 Dedicated commands also implement planning, workers, integration, QA, repair and
-build orchestration. Master chat records and discusses project context; specialist
-workflows require explicit invocation. Saved generated artifacts and model-assisted
+build orchestration. The configured Master model uses history to distinguish discussion
+from a request to act. It can record goals and decisions, run a build with all
+roles configured, and start, inspect or stop a local preview.
+Use `omnix chat --start-preview`, `--preview-status` or `--stop-preview` offline.
+Add `--port 4100` to target one port. In trusted projects, Omnix can run installed
+Vite, Next.js and Astro dev servers or serve an existing static `index.html`.
+Stopping can include matching servers started outside Omnix in this directory.
+See [preview behavior and scope](../../README.md#preview-a-project).
+Unconfigured chat stores messages without inferring goals or starting actions.
+Master makes a second model request before building or starting or stopping a preview.
+Saved generated artifacts and model-assisted
 reports do not establish that application code was applied, tested or deployed.
 
 ## Interactive terminal
