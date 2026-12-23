@@ -114,7 +114,7 @@ def test_chat_records_master_output_in_memory(tmp_path: Path) -> None:
     )
 
     assert result.exit_code == 0
-    assert "Master Agent recorded the goal" in result.stdout
+    assert "omnix config" in result.stdout
 
     memory = ProjectMemory.model_validate_json(
         (tmp_path / ".project" / "project.memory.json").read_text(encoding="utf-8")
@@ -148,3 +148,13 @@ def test_init_and_reopen_workspace_with_spaces_and_unicode(
 
     assert reopened.exit_code == 0, reopened.output
     assert "Café" in reopened.output
+
+
+def test_unquoted_chat_words_form_one_message(tmp_path: Path) -> None:
+    runner.invoke(app, ["init", "--workspace", str(tmp_path)])
+    result = runner.invoke(app, ["chat", "-w", str(tmp_path), "where", "is", "it?"])
+    assert result.exit_code == 0, result.output
+    memory = ProjectMemory.model_validate_json(
+        (tmp_path / ".project" / "project.memory.json").read_text(encoding="utf-8")
+    )
+    assert memory.conversations[-2].content == "where is it?"

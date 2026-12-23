@@ -3,7 +3,8 @@
 **Status:** the Rust TUI builds the `omnix` binary and connects to the Python engine
 through the versioned local bridge. The binary defaults to the TUI and forwards
 existing subcommands to Python. Release automation targets macOS arm64 and Linux
-x86_64. No combined release artifact is published yet. It uses Rust 1.88+, Ratatui
+x86_64. [Native packages](../packaging/README.md) bundle the launcher with the engine.
+The terminal uses Rust 1.88+, Ratatui
 0.30.2 and Crossterm 0.29.
 
 ## Target architecture
@@ -47,6 +48,16 @@ work hand control back to the native terminal for their existing interactive pro
 the Rust UI does not bypass their consent flow. Secret values are not included in
 protocol events. See [the bridge implementation](../cli/engine/omnix_cli/bridge.py)
 for further contract hardening and protocol tests.
+
+## Conversational actions
+
+The bridge passes ordinary text as a literal argument to `chat`. Master sends
+the latest message and prior workspace context to the configured model, then
+validates the result as a reply, build or preview request. A separate model
+call checks intent before building or starting or stopping a server. The engine
+selects the implementation and validates parameters. The model cannot supply
+a command line or PID. [Explicit preview flags](../README.md#preview-a-project)
+call the same server manager without provider access.
 
 ## Migration stages
 

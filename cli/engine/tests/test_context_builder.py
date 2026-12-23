@@ -24,3 +24,18 @@ def test_context_builder_includes_blueprint_and_memory(tmp_path: Path) -> None:
     assert "- Use FastAPI" in context
     assert "- user: Build a CRM" in context
     assert "Known Issues:\nNone" in context
+
+
+def test_nonpositive_history_limits_exclude_private_context(tmp_path: Path) -> None:
+    state = StateManager(tmp_path)
+    state.init_project()
+    memory = MemoryManager(state)
+    for i in range(3):
+        memory.add_decision(f"Private decision {i}")
+        memory.add_conversation(ConversationRole.USER, f"Private message {i}")
+    for limit in (0, -1):
+        context = MasterContextBuilder(state, memory, limit, limit).build_context()
+        assert "Private" not in context
+    context = MasterContextBuilder(state, memory, 1, 1).build_context()
+    assert "Private decision 2" in context and "Private message 2" in context
+    assert "Private decision 1" not in context and "Private message 1" not in context

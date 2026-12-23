@@ -39,7 +39,7 @@ def _format_goals(goals: list[ProjectGoal]) -> str:
     if not goals:
         return (
             "Active Goals\n\nNo active goals yet.\n"
-            'Run omnix chat "Build a calculator" from the workspace root to record a goal.'
+            'With Master configured, try omnix chat "Remember a calculator as our goal."'
         )
 
     lines = [f"{index}. {goal.title}" for index, goal in enumerate(goals, start=1)]

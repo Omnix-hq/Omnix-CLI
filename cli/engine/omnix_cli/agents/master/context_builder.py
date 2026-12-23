@@ -54,14 +54,14 @@ class MasterContextBuilder:
     def _format_decisions(self, memory: ProjectMemory) -> str:
         decision_titles = [decision.title for decision in memory.decisions]
         decision_titles.extend(decision.title for decision in memory.architectural_decisions)
-        if not decision_titles:
+        if self.recent_decision_limit <= 0 or not decision_titles:
             return "Decisions:\nNone"
 
         recent_titles = decision_titles[-self.recent_decision_limit :]
         return "Decisions:\n" + "\n".join(f"- {title}" for title in recent_titles)
 
     def _format_recent_conversations(self, memory: ProjectMemory) -> str:
-        if not memory.conversations:
+        if self.recent_conversation_limit <= 0 or not memory.conversations:
             return "Recent Conversations:\nNone"
 
         recent_conversations = memory.conversations[-self.recent_conversation_limit :]

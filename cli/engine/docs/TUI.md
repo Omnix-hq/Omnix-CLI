@@ -40,7 +40,12 @@ The catalog is derived from the registered Typer command tree, including session
 subcommands. Setup, model assignment, memory, blueprint, task, artifact, integration,
 QA, repair, build, history and account views invoke the existing handlers. They
 retain the handlers' validation and product boundaries. Typing a normal message
-invokes Master chat, not specialist dispatch.
+invokes Master chat. The configured model can reply, start a build, or manage
+workspace previews. Use `/chat --start-preview`, `/chat --preview-status` and
+`/chat --stop-preview` without a model. Add `--port 4100` to select a port.
+[Previewing trusted projects](../../../README.md#preview-a-project) can run
+local framework code and stop matching dev servers launched outside Omnix.
+A message beginning with a dash is passed literally. Use `//` for a literal leading slash.
 
 Local UI commands provide help, context, change expansion, conversation
 creation/resumption and exit. The Python frontend also provides `/theme`. Local

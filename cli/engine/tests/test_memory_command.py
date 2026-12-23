@@ -5,6 +5,8 @@ from pathlib import Path
 from typer.testing import CliRunner
 
 from omnix_cli.cli.main import app
+from omnix_cli.core.state_manager import StateManager
+from omnix_cli.memory.memory_manager import MemoryManager
 
 runner = CliRunner()
 
@@ -19,13 +21,16 @@ def test_goals_command_suggests_next_step_for_empty_workspace(tmp_path: Path) ->
 
     assert result.exit_code == 0, result.output
     assert "No active goals yet." in result.stdout
-    assert 'omnix chat "Build a calculator"' in result.stdout
+    assert 'omnix chat "Remember a calculator as our goal."' in result.stdout
 
 
 def test_memory_goals_and_decisions_commands_display_persisted_state(
     tmp_path: Path,
 ) -> None:
     runner.invoke(app, ["init", "--workspace", str(tmp_path), "--project-name", "CRM"])
+    memory = MemoryManager(StateManager(tmp_path))
+    memory.add_goal("Build SaaS CRM")
+    memory.add_decision("Use FastAPI")
     runner.invoke(app, ["chat", "--workspace", str(tmp_path), "Build SaaS CRM"])
     runner.invoke(app, ["chat", "--workspace", str(tmp_path), "We will use FastAPI."])
 

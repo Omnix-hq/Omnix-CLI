@@ -103,6 +103,7 @@ def main() -> None:
     with tempfile.TemporaryDirectory(prefix="omnix-readme-", dir="/tmp") as temporary:
         workspace = Path(temporary) / "calculator"
         workspace.mkdir()
+        (workspace / "index.html").write_text("<h1>Calculator</h1>")
         env = {
             "PATH": os.defpath,
             "HOME": temporary,
@@ -122,12 +123,12 @@ def main() -> None:
             start_new_session=True,
         )
 
-        def wait_for(text: str) -> None:
+        def wait_for(text: str, count: int = 1) -> None:
             deadline = time.monotonic() + 15
             while time.monotonic() < deadline:
                 if select.select([master], [], [], 0.1)[0]:
                     stream.feed(decoder.decode(os.read(master, 65536)))
-                if text in "\n".join(screen.display):
+                if "\n".join(screen.display).count(text) >= count:
                     # Consume the complete frame before rasterizing the terminal cells.
                     while select.select([master], [], [], 0.1)[0]:
                         stream.feed(decoder.decode(os.read(master, 65536)))
@@ -149,6 +150,18 @@ def main() -> None:
             os.write(master, b"/init --project-name Calculator\r\r")
             wait_for("Finished successfully.")
             render(screen, "omnix-init.png")
+            os.write(master, b"/chat --start-preview\r\r")
+            wait_for("Static preview running")
+            os.write(master, b"/chat --preview-status\r\r")
+            wait_for("Static preview running", count=2)
+            render(screen, "omnix-preview.png")
+            os.write(master, b"/chat --stop-preview\r\r")
+            wait_for("Stopped workspace previews")
+            os.write(master, b"/context\r\r")
+            wait_for(" Context ")
+            render(screen, "omnix-context.png")
+            os.write(master, b"\x1b")
+            wait_for("Ready")
             os.write(master, b"/exit\r\r")
             deadline = time.monotonic() + 10
             while process.poll() is None and time.monotonic() < deadline:
@@ -169,6 +182,10 @@ def main() -> None:
                     process.wait(timeout=5)
             os.close(master)
             os.close(slave)
+            if list((workspace / ".project").glob("preview-*")):
+                subprocess.run(
+                    [str(binary), "chat", "--stop-preview"], cwd=workspace, env=env, check=True
+                )
 
 
 if __name__ == "__main__":
