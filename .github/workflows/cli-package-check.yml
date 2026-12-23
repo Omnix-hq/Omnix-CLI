@@ -26,7 +26,7 @@ jobs:
           ${{ fromJSON(github.event_name == 'pull_request'
           && '["linux-x86_64"]'
           || '["linux-x86_64", "macos-aarch64"]') }}
-    runs-on: ${{ matrix.target == 'macos-aarch64' && 'macos-15' || 'ubuntu-22.04' }}
+    runs-on: ${{ matrix.target == 'macos-aarch64' && 'macos-26' || 'ubuntu-22.04' }}
     timeout-minutes: 20
     env:
       OMNIX_BINARY: cli/terminal/target/release/omnix
@@ -99,7 +99,7 @@ jobs:
 
   native-terminal-macos:
     if: github.event_name == 'pull_request'
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
