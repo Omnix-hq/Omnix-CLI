@@ -17,11 +17,15 @@ def build_execution_batches(tasks: list[TaskDefinition]) -> list[ExecutionBatch]
     task's dependencies are always satisfied before it starts.
 
     Raises:
-        ExecutionPlanError: if a dependency references a task ID that does not
-            exist in ``tasks``.
+        ExecutionPlanError: if task IDs are duplicated or a dependency references
+            a task ID that does not exist in ``tasks``.
         CyclicDependencyError: if the dependency graph contains a cycle.
     """
-    task_ids = {t.id for t in tasks}
+    task_ids: set[str] = set()
+    for task in tasks:
+        if task.id in task_ids:
+            raise ExecutionPlanError(f"Duplicate task ID '{task.id}' in the task plan.")
+        task_ids.add(task.id)
 
     # Validate that all declared dependency IDs exist
     for task in tasks:
