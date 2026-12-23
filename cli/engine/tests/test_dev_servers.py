@@ -51,10 +51,21 @@ def test_local_servers_are_scoped_and_reused(tmp_path: Path) -> None:
         assert f":{excluded}/" not in status
         assert f":{unrelated.getsockname()[1]}/" not in status
         assert f":{port}/" in manage_preview(tmp_path, "start_preview", port)
-        manage_preview(tmp_path, "stop_preview", port)
-        assert first.poll() is not None and second.poll() is None
-        manage_preview(tmp_path, "stop_preview")
-        assert second.poll() is not None and neighbor.poll() is None
+        assert f":{port}/" in manage_preview(tmp_path, "stop_preview", port)
+        # Windows venv launchers exit just after the listening interpreter does.
+        with pytest.raises(ConnectionRefusedError):
+            socket.create_connection(("127.0.0.1", port), timeout=5)
+        first.wait(timeout=5)
+        assert second.poll() is None
+        with socket.create_connection(("127.0.0.1", another), timeout=2):
+            pass
+        assert f":{another}/" in manage_preview(tmp_path, "stop_preview")
+        with pytest.raises(ConnectionRefusedError):
+            socket.create_connection(("127.0.0.1", another), timeout=5)
+        second.wait(timeout=5)
+        assert neighbor.poll() is None
+        with socket.create_connection(("127.0.0.1", excluded), timeout=2):
+            pass
         with socket.create_connection(unrelated.getsockname(), timeout=2):
             pass
 
