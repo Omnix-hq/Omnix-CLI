@@ -14,6 +14,16 @@ one archive for each supported target. Downloads are attached to the
 Intel macOS, Linux arm64, and Windows are not release targets yet. Add a target only
 after its clean-machine CI and terminal-interaction checks pass.
 
+### Verifying the Mac launcher
+
+Run `sh packaging/build-launcher.sh` from the checkout root on macOS with
+rustup, stable Rust and Xcode command line tools. The script builds and checks
+both slices of one ad-hoc signed universal executable. The public archive keeps
+its existing name, `omnix-macos-aarch64.tar.gz`. Intel CI runs native terminal
+and install checks using local `file://` fixtures. Public installs still target
+Apple silicon. Before publishing, download the draft archive and verify the
+installed launcher and native terminal tests on Apple silicon as well.
+
 ## Install and upgrade
 
 The installer selects the matching release archive, verifies its SHA-256 checksum,

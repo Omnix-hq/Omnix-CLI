@@ -117,7 +117,8 @@ contributor credits** from the repository's **Actions** tab with `main` selected
 2. Merge the reviewed release commit into `main`.
 3. Create a draft GitHub Release targeting the exact commit with tag `v<version>`.
 4. Dispatch **CLI release artifacts** on `main` with that tag. Check the workflow,
-   assets, and checksums. Then publish the draft.
+   assets, and checksums. Run the [Mac verification](packaging/README.md#verifying-the-mac-launcher)
+   on Apple silicon with the downloaded draft before publishing.
 
 See the [architecture](docs/architecture.md), [packaging guide](packaging/README.md),
 and [GitHub release documentation](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository).

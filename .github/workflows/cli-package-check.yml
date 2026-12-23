@@ -26,7 +26,7 @@ jobs:
           ${{ fromJSON(github.event_name == 'pull_request'
           && '["linux-x86_64"]'
           || '["linux-x86_64", "macos-aarch64"]') }}
-    runs-on: ${{ matrix.target == 'macos-aarch64' && 'macos-26' || 'ubuntu-22.04' }}
+    runs-on: ${{ matrix.target == 'macos-aarch64' && 'macos-26-intel' || 'ubuntu-22.04' }}
     timeout-minutes: 20
     env:
       OMNIX_BINARY: cli/terminal/target/release/omnix
@@ -71,7 +71,7 @@ jobs:
         run: |
           cargo fmt --manifest-path cli/terminal/Cargo.toml --check
           cargo test --locked --manifest-path cli/terminal/Cargo.toml
-          cargo build --locked --release --manifest-path cli/terminal/Cargo.toml
+          sh packaging/build-launcher.sh
           "$OMNIX_BINARY" --version
           "$OMNIX_BINARY" --help >/dev/null
           "$OMNIX_BINARY" init --project-name "Package smoke" --workspace "$RUNNER_TEMP/omnix-package-smoke"
@@ -99,7 +99,7 @@ jobs:
 
   native-terminal-macos:
     if: github.event_name == 'pull_request'
-    runs-on: macos-26
+    runs-on: macos-26-intel
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -116,7 +116,7 @@ jobs:
       - name: Build the native terminal
         run: |
           rustup toolchain install stable --profile minimal
-          cargo +stable build --locked --release --manifest-path cli/terminal/Cargo.toml
+          sh packaging/build-launcher.sh
 
       - name: Exercise the native terminal in a pseudo-terminal
         env:

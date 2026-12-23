@@ -39,6 +39,9 @@ The installer checks the platform archive's checksum and installs dependencies
 in an isolated environment. Run it again to upgrade. Your project data stays
 in each workspace. See [package verification and removal](packaging/README.md)
 for manual downloads, Python distributions and uninstall instructions.
+The Mac archive keeps the `macos-aarch64` filename and includes a
+[universal launcher](packaging/README.md#verifying-the-mac-launcher) for testing
+the same executable on both Mac architectures.
 
 ## Start a workspace
 

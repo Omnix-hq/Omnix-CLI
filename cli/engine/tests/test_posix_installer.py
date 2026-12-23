@@ -121,3 +121,19 @@ chmod +x "$3/bin/python"
     lookup = [] if scenario == "mirror" else [f"{RELEASES}/latest"]
     expected_requests = [*lookup, f"{base}/{asset}", f"{base}/SHA256SUMS"]
     assert request_log.read_text().splitlines() == expected_requests
+
+
+@pytest.mark.parametrize("source", ["", MIRROR])
+def test_intel_mac_rejects_public_arm_archive(tmp_path: Path, source: str) -> None:
+    uname = tmp_path / "uname"
+    uname.write_text('#!/bin/sh\ncase "$1" in -s) echo Darwin ;; -m) echo x86_64 ;; esac\n')
+    uname.chmod(0o755)
+    result = subprocess.run(
+        ["sh", str(INSTALLER)],
+        env={"PATH": f"{tmp_path}{os.pathsep}{os.defpath}", "OMNIX_RELEASE_BASE_URL": source},
+        capture_output=True,
+        text=True,
+        timeout=5,
+    )
+    assert result.returncode == 1
+    assert "Apple silicon" in result.stderr
