@@ -109,3 +109,28 @@ def test_memory_manager_default_limits_preserve_conversation_and_decision_defaul
     assert [decision.title for decision in all_decisions] == [
         f"Decision {index}" for index in range(1, 13)
     ]
+
+
+def test_memory_ids_remain_unique_after_removing_records(tmp_path: Path) -> None:
+    state = StateManager(tmp_path)
+    state.init_project(project_name="CRM")
+    manager = MemoryManager(state)
+    for number in range(1, 4):
+        goal = manager.add_goal(f"Goal {number}")
+        assert goal.id == f"goal_{number:03d}"
+        decision = manager.add_decision(f"Decision {number}")
+        assert decision.id == f"decision_{number:03d}"
+
+    memory = manager.load_memory()
+    del memory.goals[1]
+    del memory.decisions[1]
+    manager.save_memory(memory)
+
+    manager.add_goal("Another goal")
+    manager.add_decision("Another decision")
+    reloaded = MemoryManager(StateManager(tmp_path)).load_memory()
+    assert reloaded.goals[:-1] == memory.goals
+    assert reloaded.decisions[:-1] == memory.decisions
+    goal_ids = {goal.id for goal in reloaded.goals}
+    decision_ids = {decision.id for decision in reloaded.decisions}
+    assert (len(goal_ids), len(decision_ids)) == (3, 3)
