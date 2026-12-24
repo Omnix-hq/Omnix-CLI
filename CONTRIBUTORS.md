@@ -25,3 +25,4 @@ the pull requests they authored that merged into `main`.
 | Thanks, [@mehmetalikaner](https://github.com/mehmetalikaner), for your first contribution! | 1 |
 | Thanks, [@qorud02](https://github.com/qorud02), for your first contribution! | 1 |
 | Thanks, [@raushan23raj](https://github.com/raushan23raj), for your first contribution! | 1 |
+| Thanks, [@shiwng](https://github.com/shiwng), for your first contribution! | 1 |
