@@ -90,6 +90,22 @@ def test_diff_rows_skips_file_headers_across_multiple_hunks() -> None:
     assert {"kind": "added", "new_line": 11, "text": "+++end"} in rows
 
 
+def test_diff_rows_keeps_distinct_line_numbers_after_an_insertion() -> None:
+    lines = [f"line {i}" for i in range(1, 21)]
+    before = "\n".join(lines)
+    after = "\n".join([*lines[:1], "insert A", "insert B", *lines[1:14], "replaced", *lines[15:]])
+
+    rows, added, removed = bridge_module._diff_rows(before, after)
+
+    _, second_hunk = [i for i, row in enumerate(rows) if row["kind"] == "hunk"]
+    second = rows[second_hunk + 1:]
+    assert second[0] == {"kind": "context", "old_line": 12, "new_line": 14, "text": "line 12"}
+    assert {"kind": "removed", "old_line": 15, "text": "line 15"} in second
+    assert {"kind": "added", "new_line": 17, "text": "replaced"} in second
+    assert (added, removed) == (3, 1)
+    assert bridge_module._diff_rows(before, before) == ([], 0, 0)
+
+
 @pytest.mark.parametrize("message", ["--help", "--workspace", "--stop-preview", "-why?"])
 def test_chat_text_is_never_a_cli_option(tmp_path: Path, message: str) -> None:
     bridge = Bridge(tmp_path)
