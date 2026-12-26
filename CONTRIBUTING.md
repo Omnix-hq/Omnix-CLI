@@ -83,6 +83,16 @@ The tests use the development Python environment by default. Set
 `OMNIX_PYTHON` to the Python executable of a separately installed engine to
 exercise that environment, as the CLI package checks do.
 
+## Label issues and pull requests
+
+Bug and feature forms set the issue type. Select the CLI component and affected platforms if known. The workflow also recognizes titles such as “Windows terminal freezes” and marks unclassified reports with `needs-triage`. Maintainers assign priority and difficulty.
+
+In the [PR template](.github/pull_request_template.md), check exactly one box under **Change type**. Choose the main purpose. Use `bug` for a fix with a regression test and `type: testing` for tests alone. Contributors from forks can make this choice without label permissions. If the check fails, restore the section and edit the selection in the description. No new commit is required.
+
+The workflow replaces the previous managed type, adds area and platform hints from filenames, and preserves unrelated labels. Hints are additive so maintainers can refine them. The workflow reads PR metadata without executing code from the contributor branch.
+
+Maintainers can run **Actions → Issue and PR labels → Run workflow** on `main` to create missing labels without changing existing colors or descriptions. After the first PR run, require the **PR change type** status from GitHub Actions in the `main` ruleset to block merges with missing or ambiguous choices. Keep the existing approval requirement.
+
 ## Open a pull request
 
 Keep each PR focused, link the issue, summarize user-facing changes, and record

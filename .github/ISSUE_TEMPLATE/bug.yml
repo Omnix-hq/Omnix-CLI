@@ -5,10 +5,35 @@ body:
   - type: textarea
     id: summary
     attributes:
-      label: Summary
+      label: Bug summary
       description: Include the CLI version, operating system, terminal, and safe steps to reproduce.
     validations:
       required: true
+  - type: dropdown
+    id: component
+    attributes:
+      label: CLI component
+      description: Select the area involved if you know it.
+      options:
+        - Commands
+        - Python engine
+        - Terminal UI
+        - Providers
+        - Configuration
+        - Integrations
+        - Agents
+        - Workspace
+        - Installation and updates
+        - CI
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Affected platforms
+      multiple: true
+      options:
+        - macOS
+        - Linux
+        - Windows
   - type: textarea
     id: proposed
     attributes:
