@@ -1,0 +1,53 @@
+name: Issue and PR labels
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/labels.yml
+      - .github/scripts/labels.py
+      - .github/scripts/test_labels.py
+      - .github/pull_request_template.md
+      - .github/ISSUE_TEMPLATE/*.yml
+  workflow_dispatch:
+  issues:
+    types: [opened, reopened, edited, labeled]
+  pull_request_target:
+    types: [opened, reopened, edited, synchronize, ready_for_review, labeled, unlabeled]
+
+permissions: {}
+
+concurrency:
+  group: labels-${{ github.event.pull_request.number || github.event.issue.number || 'catalog' }}
+  cancel-in-progress: false
+
+jobs:
+  apply:
+    name: Apply repository labels
+    if: github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: read
+      statuses: write
+    steps:
+      # Only execute the trusted workflow revision, never files from a contributor branch.
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/scripts/labels.py
+            /.github/scripts/test_labels.py
+            /.github/pull_request_template.md
+            /.github/ISSUE_TEMPLATE/*.yml
+      - name: Validate the label catalog and PR template
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        run: python3 -B -m unittest discover -s .github/scripts -p test_labels.py
+      - name: Sync the catalog or classify the current item
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B .github/scripts/labels.py

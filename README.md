@@ -277,8 +277,8 @@ On Windows the executable is `cli/terminal/target/release/omnix.exe`.
 [Reproduce the screenshots](docs/assets/README.md) from a native build.
 
 Read the [architecture notes](docs/architecture.md) and
-[contribution guide](CONTRIBUTING.md). Contributor pull requests to `main`
-require maintainer approval. Thank you to the
+[contribution guide](CONTRIBUTING.md). Choose one [change type](CONTRIBUTING.md#label-issues-and-pull-requests)
+in the PR template. Contributor pull requests to `main` require maintainer approval. Thank you to the
 [contributors](https://github.com/Omnix-hq/Omnix-CLI/blob/contributor-credits/CONTRIBUTORS.md)
 who have helped improve Omnix CLI. Report problems in
 [GitHub Issues](https://github.com/Omnix-hq/Omnix-CLI/issues) or follow the
