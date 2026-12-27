@@ -47,7 +47,11 @@ class WorkerPool:
                 task_title=task.title,
                 assigned_agent=agent_name,
                 status=TaskExecutionStatus.SKIPPED,
-                error=f"No worker registered for agent '{agent_name}'.",
+                error=(
+                    f"No worker registered for agent '{agent_name}'. "
+                    "Register a worker for this role in the worker pool or reassign the task "
+                    "to a registered agent."
+                ),
                 started_at=started_at,
                 finished_at=finished_at,
                 duration_seconds=(finished_at - started_at).total_seconds(),

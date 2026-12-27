@@ -251,12 +251,18 @@ def test_worker_pool_handles_failure() -> None:
     assert result.artifact_id is None
 
 
-def test_worker_pool_skips_unknown_agent() -> None:
-    """WorkerPool must return SKIPPED for unregistered agent."""
-    task = _task("t1", agent=TaskAssignedAgent.QA)
-    pool = _pool()  # no qa worker
+@pytest.mark.parametrize("agent", [TaskAssignedAgent.QA, TaskAssignedAgent.INTEGRATION])
+def test_worker_pool_skips_unknown_agent(agent: TaskAssignedAgent) -> None:
+    """A skipped task names the missing role and explains how to run it."""
+    task = _task("t1", agent=agent)
+    other = MockWorkerAgent("backend")
+    pool = WorkerPool({"backend": other})
     result = asyncio.run(pool.run_task(task))
     assert result.status == TaskExecutionStatus.SKIPPED
+    assert result.error is not None
+    assert f"No worker registered for agent '{agent.value}'" in result.error
+    assert "Register a worker for this role" in result.error
+    assert other._call_count == 0
 
 
 def test_worker_pool_runs_batch_concurrently() -> None:
