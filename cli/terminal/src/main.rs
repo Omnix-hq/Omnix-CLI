@@ -1365,15 +1365,25 @@ fn parse_args(args: Vec<std::ffi::OsString>) -> io::Result<Option<NativeOptions>
             continue;
         }
         if arg == "--workspace" || arg == "-w" {
-            workspace = args.next().map(PathBuf::from).ok_or_else(|| {
-                io::Error::new(io::ErrorKind::InvalidInput, "--workspace requires a path")
-            })?;
+            workspace = args
+                .next()
+                .filter(|value| !value.is_empty())
+                .map(PathBuf::from)
+                .ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::InvalidInput, "--workspace requires a path")
+                })?;
             continue;
         }
         if let Some(value) = arg
             .to_str()
             .and_then(|arg| arg.strip_prefix("--workspace="))
         {
+            if value.is_empty() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "--workspace requires a path",
+                ));
+            }
             workspace = PathBuf::from(value);
             continue;
         }
@@ -2677,16 +2687,36 @@ mod tests {
     }
 
     #[test]
+    fn empty_workspace_values_require_a_path() {
+        let cases: Vec<Vec<std::ffi::OsString>> = vec![
+            vec!["--workspace=".into()],
+            vec!["--workspace".into(), "".into()],
+            vec!["-w".into(), "".into()],
+            vec!["--workspace".into()],
+            vec!["-w".into()],
+        ];
+        for args in cases {
+            let error = parse_args(args).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+            assert_eq!(error.to_string(), "--workspace requires a path");
+        }
+    }
+
+    #[test]
     fn workspace_path_with_spaces_is_accepted() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("omnix workspace");
         std::fs::create_dir(&path).unwrap();
 
-        let parsed = parse_args(vec!["--workspace".into(), path.clone().into_os_string()])
-            .unwrap()
-            .unwrap();
-
-        assert_eq!(parsed.workspace, path.canonicalize().unwrap());
+        let cases: Vec<Vec<std::ffi::OsString>> = vec![
+            vec!["--workspace".into(), path.clone().into_os_string()],
+            vec!["-w".into(), path.clone().into_os_string()],
+            vec![format!("--workspace={}", path.display()).into()],
+        ];
+        for args in cases {
+            let parsed = parse_args(args).unwrap().unwrap();
+            assert_eq!(parsed.workspace, path.canonicalize().unwrap());
+        }
     }
 
     #[test]
