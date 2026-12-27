@@ -17,6 +17,31 @@ fn bare_launch_with_redirected_io_prints_help() {
 }
 
 #[test]
+fn explicit_tui_help_shows_usage_and_example() {
+    for flag in ["-h", "--help"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_omnix"))
+            .args(["tui", flag])
+            .output()
+            .expect("run the native launcher");
+
+        assert!(
+            output.status.success(),
+            "launcher failed for {flag}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            stdout.contains("omnix tui [--workspace PATH] [--plain [--fail-on-error]]"),
+            "{stdout}"
+        );
+        assert!(
+            stdout.contains("omnix tui --workspace \".\" --plain --fail-on-error"),
+            "{stdout}"
+        );
+    }
+}
+
+#[test]
 fn invalid_workspace_prints_the_supplied_path() {
     let temp = tempfile::tempdir().unwrap();
     let missing = temp.path().join(r"Missing\Café");

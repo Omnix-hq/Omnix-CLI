@@ -1335,7 +1335,7 @@ fn should_run_engine_cli(args: &[std::ffi::OsString]) -> bool {
 
 fn print_native_help() {
     println!(
-        "Omnix CLI\n\nUsage: omnix [--workspace PATH] [--plain [--fail-on-error]]\n       omnix <command> [arguments]\n\nOptions:\n  -w, --workspace PATH  Project workspace (defaults to the current directory)\n  --plain               Use linear, unstyled output\n  --fail-on-error       Stop on the first failed request in plain mode\n  -h, --help            Show command help"
+        "Omnix CLI\n\nUsage: omnix [--workspace PATH] [--plain [--fail-on-error]]\n       omnix tui [--workspace PATH] [--plain [--fail-on-error]]\n       omnix <command> [arguments]\n\nOptions:\n  -w, --workspace PATH  Project workspace (defaults to the current directory)\n  --plain               Use linear, unstyled output\n  --fail-on-error       Stop on the first failed request in plain mode\n  -h, --help            Show command help\n\nExample:\n  omnix tui --workspace \".\" --plain --fail-on-error"
     );
 }
 
