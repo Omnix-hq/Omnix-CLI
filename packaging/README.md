@@ -112,9 +112,17 @@ Attestation verification checks the build provenance against the repository;
 it complements the checksum check and answers a different question.
 
 Maintainers can follow the [release checklist](../CONTRIBUTING.md#maintainer-release-checklist).
-The dispatch workflow builds and tests the archives on native runners, then
-attaches them, the standalone Python distributions, the installer, and checksums
-to the draft. CI verifies the installer lifecycle independently for pull requests.
+For eligible merges, **CLI checks** calls **CLI release artifacts** after the
+required checks pass. The release workflow packages the exact archives exercised
+by the install and upgrade tests, assembles both Python distributions and the
+installer, and verifies the checksums before creating a draft.
+
+Pushing changes to `cli-release-artifacts.yml`, `packaging/cli_release.py` or
+`packaging/test_cli_release.py` on a non-main branch in this repository runs a
+read-only rehearsal with a sample patch version. Inspect the `cli-release-bundle`
+artifact in Actions. Rehearsals skip attestations and release writes.
+Run the planning tests locally with
+`python3 -B -m unittest discover -s packaging -p test_cli_release.py`.
 
 ## Build a Windows x64 test ZIP
 

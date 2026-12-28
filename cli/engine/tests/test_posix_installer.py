@@ -20,8 +20,16 @@ TARGETS = {
     ("Linux", "x86_64"): "linux-x86_64",
     ("Linux", "amd64"): "linux-x86_64",
 }
-TARGET = TARGETS.get((platform.system(), platform.machine()))
+HOST = (platform.system(), platform.machine())
+INTEL_MAC = HOST == ("Darwin", "x86_64")
+TARGET = "macos-aarch64" if INTEL_MAC else TARGETS.get(HOST)
 pytestmark = pytest.mark.skipif(TARGET is None, reason="Requires a supported POSIX target")
+
+
+def _mock_mac_uname(directory: Path, machine: str) -> None:
+    uname = directory / "uname"
+    uname.write_text(f'#!/bin/sh\ncase "$1" in -s) echo Darwin ;; -m) echo {machine} ;; esac\n')
+    uname.chmod(0o755)
 
 
 @pytest.mark.parametrize("scenario", ["moving-latest", "bad-digest", "mirror"])
@@ -49,6 +57,9 @@ def test_installer_fetches_a_consistent_release(tmp_path: Path, scenario: str) -
 
     tools = tmp_path / "tools"
     tools.mkdir()
+    if INTEL_MAC:
+        # The fixture is a shell script. Exercise public Apple silicon asset selection on Intel CI.
+        _mock_mac_uname(tools, "arm64")
     curl = tools / "curl"
     curl.write_text(
         """#!/bin/sh
@@ -125,9 +136,8 @@ chmod +x "$3/bin/python"
 
 @pytest.mark.parametrize("source", ["", MIRROR])
 def test_intel_mac_rejects_public_arm_archive(tmp_path: Path, source: str) -> None:
-    uname = tmp_path / "uname"
-    uname.write_text('#!/bin/sh\ncase "$1" in -s) echo Darwin ;; -m) echo x86_64 ;; esac\n')
-    uname.chmod(0o755)
+    if not INTEL_MAC:
+        _mock_mac_uname(tmp_path, "x86_64")
     result = subprocess.run(
         ["sh", str(INSTALLER)],
         env={"PATH": f"{tmp_path}{os.pathsep}{os.defpath}", "OMNIX_RELEASE_BASE_URL": source},

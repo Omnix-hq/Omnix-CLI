@@ -2,18 +2,24 @@ name: CLI checks
 
 on:
   pull_request:
-    paths: ["cli/engine/**", "cli/terminal/**", "packaging/**", ".github/workflows/cli-*.yml"]
+    paths: ["cli/engine/**", "cli/terminal/**", "packaging/**", "LICENSE", ".github/workflows/cli-*.yml"]
   push:
     branches: [main]
-    paths: ["cli/engine/**", "cli/terminal/**", "packaging/**", ".github/workflows/cli-*.yml"]
+    paths: ["cli/engine/**", "cli/terminal/**", "packaging/**", "LICENSE", ".github/workflows/cli-*.yml"]
   workflow_dispatch:
+    inputs:
+      apple_silicon:
+        description: Run the macOS engine tests on Apple silicon
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
   group: cli-checks-${{ github.ref }}
-  cancel-in-progress: true
+  # Keep consecutive main merges in order while they reserve draft versions.
+  queue: max
 
 jobs:
   engine:
@@ -22,7 +28,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os:
+          - ubuntu-latest
+          - windows-latest
+          # Use the package checks' Intel pool unless a maintainer requests native arm64.
+          - ${{ inputs.apple_silicon && 'macos-latest' || 'macos-26-intel' }}
         python: ["3.12", "3.14"]
     defaults:
       run:
@@ -106,3 +116,41 @@ jobs:
           }
           Write-Host "Invalid launch reported the supplied path: $missing"
           exit 0
+
+  packages:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/cli-package-check.yml
+
+  release-plan:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'Omnix-hq/Omnix-CLI'
+    needs: [engine, native-windows, packages]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    # GitHub only lists unpublished drafts for callers with push access.
+    permissions:
+      contents: write
+      pull-requests: read
+    outputs:
+      tag: ${{ steps.plan.outputs.tag }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Reserve existing draft versions and select the next tag
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 packaging/cli_release.py plan
+
+  release:
+    needs: release-plan
+    if: needs.release-plan.outputs.tag != ''
+    permissions:
+      contents: write
+      pull-requests: read
+      id-token: write
+      attestations: write
+    uses: ./.github/workflows/cli-release-artifacts.yml
+    with:
+      tag: ${{ needs.release-plan.outputs.tag }}
