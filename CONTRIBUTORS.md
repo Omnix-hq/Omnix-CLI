@@ -25,6 +25,7 @@ the pull requests they authored that merged into `main`.
 | Thanks, [@jaden2dev](https://github.com/jaden2dev), for your first contribution! | 1 |
 | Thanks, [@kr-subh](https://github.com/kr-subh), for your first contribution! | 1 |
 | Thanks, [@mehmetalikaner](https://github.com/mehmetalikaner), for your first contribution! | 1 |
+| Thanks, [@prabhhx07](https://github.com/prabhhx07), for your first contribution! | 1 |
 | Thanks, [@qorud02](https://github.com/qorud02), for your first contribution! | 1 |
 | Thanks, [@ramizwebti](https://github.com/ramizwebti), for your first contribution! | 1 |
 | Thanks, [@raushan23raj](https://github.com/raushan23raj), for your first contribution! | 1 |
