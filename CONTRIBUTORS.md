@@ -30,3 +30,4 @@ the pull requests they authored that merged into `main`.
 | Thanks, [@qorud02](https://github.com/qorud02), for your first contribution! | 1 |
 | Thanks, [@ramizwebti](https://github.com/ramizwebti), for your first contribution! | 1 |
 | Thanks, [@raushan23raj](https://github.com/raushan23raj), for your first contribution! | 1 |
+| Thanks, [@sbi7444](https://github.com/sbi7444), for your first contribution! | 1 |
