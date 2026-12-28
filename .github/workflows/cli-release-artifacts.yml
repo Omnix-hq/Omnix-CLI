@@ -1,6 +1,18 @@
 name: CLI release artifacts
 
 on:
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
+  # Rehearse packaging on changes to the release machinery, without write access.
+  push:
+    branches-ignore: [main]
+    paths:
+      - .github/workflows/cli-release-artifacts.yml
+      - packaging/cli_release.py
+      - packaging/test_cli_release.py
   workflow_dispatch:
     inputs:
       tag:
@@ -12,12 +24,41 @@ permissions:
   contents: read
 
 concurrency:
-  group: cli-release-${{ inputs.tag }}
+  group: cli-release-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
+  plan:
+    if: github.repository == 'Omnix-hq/Omnix-CLI' && (github.event_name == 'push' || github.ref == 'refs/heads/main')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Test release policy
+        run: python3 -B -m unittest discover -s packaging -p test_cli_release.py
+      - name: Select the release version
+        id: version
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            python3 packaging/check_cli_version_parity.py --release-tag "$RELEASE_TAG"
+            echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+          elif [[ "$GITHUB_REF" == refs/heads/main ]]; then
+            echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+          else
+            python3 packaging/cli_release.py rehearse
+          fi
+
   build:
-    if: github.ref == 'refs/heads/main'
+    needs: plan
+    if: needs.plan.outputs.tag != ''
+    env:
+      RELEASE_TAG: ${{ needs.plan.outputs.tag }}
     strategy:
       fail-fast: false
       matrix:
@@ -27,7 +68,7 @@ jobs:
           - target: macos-aarch64
             runner: macos-26-intel
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 25
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -35,10 +76,10 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.12"
-      - name: Verify release versions
-        env:
-          RELEASE_TAG: ${{ inputs.tag }}
-        run: python packaging/check_cli_version_parity.py --release-tag "$RELEASE_TAG"
+      - name: Stamp and verify the release checkout
+        run: |
+          python packaging/cli_release.py stamp
+          python packaging/check_cli_version_parity.py --release-tag "$RELEASE_TAG"
       - name: Set up build tools
         run: |
           rustup update stable
@@ -54,57 +95,103 @@ jobs:
           sh packaging/build-launcher.sh
           python packaging/verify-install.py \
             --binary cli/terminal/target/release/omnix --wheel dist/*.whl \
-            --requirements dist/requirements.txt --target "$TARGET"
-          python packaging/create-bundle.py \
-            --binary cli/terminal/target/release/omnix --wheel-dir dist \
-            --requirements dist/requirements.txt --uninstaller packaging/uninstall.sh \
-            --target "$TARGET" --output "dist/omnix-$TARGET.tar.gz"
+            --requirements dist/requirements.txt --target "$TARGET" \
+            --output-dir verified
+          (cd verified && shasum -a 256 -c SHA256SUMS)
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: bundle-${{ matrix.target }}
-          path: dist/omnix-${{ matrix.target }}.tar.gz
+          name: cli-candidate-${{ matrix.target }}
+          path: verified/omnix-${{ matrix.target }}.tar.gz
           if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: matrix.target == 'linux-x86_64'
         with:
-          name: engine
+          name: cli-candidate-engine
           path: |
             dist/*.whl
             dist/omnix_cli-*.tar.gz
           if-no-files-found: error
 
-  attach:
-    needs: build
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: write
-      id-token: write
-      attestations: write
+  assemble:
+    needs: [plan, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
+          pattern: cli-candidate-*
           path: dist
           merge-multiple: true
-      - name: Add installer and generate checksums
+      - name: Verify the complete asset set and generate checksums
+        env:
+          RELEASE_TAG: ${{ needs.plan.outputs.tag }}
         run: |
           cp packaging/install.sh dist/
           cd dist
-          sha256sum -- omnix-*.tar.gz omnix_cli-*.tar.gz *.whl install.sh > SHA256SUMS
+          files=(omnix-linux-x86_64.tar.gz omnix-macos-aarch64.tar.gz
+                 "omnix_cli-${RELEASE_TAG#v}.tar.gz" "omnix_cli-${RELEASE_TAG#v}-py3-none-any.whl" install.sh)
+          for file in "${files[@]}"; do test -s "$file"; done
+          test "$(find . -mindepth 1 | wc -l)" -eq "${#files[@]}"
+          sha256sum -- "${files[@]}" > SHA256SUMS
+          sha256sum --check --strict SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: cli-release-bundle
+          path: dist/
+          if-no-files-found: error
+
+  attach:
+    if: github.ref == 'refs/heads/main' && github.repository == 'Omnix-hq/Omnix-CLI'
+    needs: [plan, assemble]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: read
+      id-token: write
+      attestations: write
+    env:
+      RELEASE_TAG: ${{ needs.plan.outputs.tag }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: cli-release-bundle
+          path: dist
+      - name: Verify candidate and target before attestation
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          (cd dist && sha256sum --check --strict SHA256SUMS)
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            python3 packaging/cli_release.py recheck
+          else
+            test "$(gh release view "$RELEASE_TAG" --json isDraft,targetCommitish \
+              --jq 'select(.isDraft) | .targetCommitish')" = "$GITHUB_SHA"
+          fi
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         with:
           subject-path: |
             dist/*.tar.gz
             dist/*.whl
             dist/install.sh
-      - name: Attach verified assets
+            dist/SHA256SUMS
+          create-storage-record: false
+      - name: Create a reviewable draft or attach to the requested draft
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ inputs.tag }}
         run: |
-          test "$(gh release view "$RELEASE_TAG" --json isDraft,targetCommitish \
-            --jq 'select(.isDraft) | .targetCommitish')" = "$GITHUB_SHA"
-          gh release upload "$RELEASE_TAG" dist/*
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            gh release create "$RELEASE_TAG" dist/* --draft --target "$GITHUB_SHA" \
+              --title "Omnix CLI $RELEASE_TAG" --generate-notes
+          else
+            test "$(gh release view "$RELEASE_TAG" --json isDraft,targetCommitish \
+              --jq 'select(.isDraft) | .targetCommitish')" = "$GITHUB_SHA"
+            gh release upload "$RELEASE_TAG" dist/*
+          fi
