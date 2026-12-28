@@ -13,7 +13,7 @@ import pytest
 from typer.testing import CliRunner
 
 from omnix_cli.cli.main import app
-from omnix_cli.core.preview import manage_preview
+from omnix_cli.core.preview import _serve, manage_preview
 
 
 @contextmanager
@@ -68,6 +68,19 @@ def test_local_servers_are_scoped_and_reused(tmp_path: Path) -> None:
             pass
         with socket.create_connection(unrelated.getsockname(), timeout=2):
             pass
+
+
+def test_static_preview_binds_without_hostname_lookup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def unexpected_lookup(host: str) -> str:
+        pytest.fail(f"Static preview tried to resolve {host}")
+
+    monkeypatch.setattr(socket, "getfqdn", unexpected_lookup)
+    # Exercise the real bind in this process, then exit before the request loop.
+    (tmp_path / "stop").touch()
+    _serve(tmp_path, 0)
+    assert not (tmp_path / "port").exists()
 
 
 def test_model_free_preview_lifecycle(tmp_path: Path) -> None:

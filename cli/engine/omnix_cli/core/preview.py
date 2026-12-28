@@ -10,6 +10,7 @@ import tempfile
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from socketserver import TCPServer
 from urllib.parse import unquote, urlsplit
 
 _HOST = "127.0.0.1"
@@ -34,6 +35,15 @@ _TYPES = {
     ".mp4": "video/mp4",
     ".webm": "video/webm",
 }
+
+
+class _PreviewServer(ThreadingHTTPServer):
+    def server_bind(self) -> None:
+        # HTTPServer resolves the hostname before returning. A slow reverse lookup
+        # can exhaust the startup deadline even though the loopback port is bound.
+        TCPServer.server_bind(self)
+        self.server_name = _HOST
+        self.server_port = self.server_address[1]
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -77,7 +87,7 @@ def _serve(control: Path, port: int) -> None:
     # A lease belongs to one child only. Never signal a PID read from project files.
     ready = control / "port"
     try:
-        with ThreadingHTTPServer((_HOST, port), _Handler) as server:
+        with _PreviewServer((_HOST, port), _Handler) as server:
             server.timeout = 0.1
             temporary = control / "starting"
             temporary.write_text(str(server.server_port))

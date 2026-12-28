@@ -114,6 +114,7 @@ with `/chat` in the terminal. Previews continue after you exit.
 
 Use trusted projects. Framework servers run local project code. Omnix launches
 the installed entry point directly and binds new previews to `127.0.0.1`.
+Static previews use that address directly and start without a hostname lookup.
 For a custom script, start it yourself.
 
 ```sh
@@ -260,6 +261,14 @@ The CLI has one command, `omnix`. For contributions, choose the area that owns t
 | [cli/terminal](cli/terminal/) | Native Rust terminal UI and unified launcher |
 | [packaging/](packaging/) | Platform archives, installer, and install verification |
 
+### Release drafts
+
+After an eligible pull request merges into `main` and passes CI, GitHub Actions
+prepares a versioned draft with release notes, Linux and macOS packages, Python
+distributions, the installer, and checksums. A maintainer reviews and publishes
+the draft. Until then, the installer continues to use the latest public release.
+See the [release checklist](CONTRIBUTING.md#maintainer-release-checklist).
+
 ### Build from source
 
 Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and
@@ -284,5 +293,8 @@ who have helped improve Omnix CLI. Report problems in
 [GitHub Issues](https://github.com/Omnix-hq/Omnix-CLI/issues) or follow the
 [security policy](SECURITY.md) for private reports. The project uses the
 [MIT license](LICENSE).
+
+[macOS engine checks](CONTRIBUTING.md#macos-engine-checks) run on Intel by default.
+Maintainers can select Apple silicon for a manual run.
 
 See [Engineering health](docs/engineering-health.md) for automated PR reviews, weekly reports and terminal screenshot checks.

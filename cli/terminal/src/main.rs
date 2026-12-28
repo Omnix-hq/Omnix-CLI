@@ -1335,7 +1335,7 @@ fn should_run_engine_cli(args: &[std::ffi::OsString]) -> bool {
 
 fn print_native_help() {
     println!(
-        "Omnix CLI\n\nUsage: omnix [--workspace PATH] [--plain [--fail-on-error]]\n       omnix <command> [arguments]\n\nOptions:\n  -w, --workspace PATH  Project workspace (defaults to the current directory)\n  --plain               Use linear, unstyled output\n  --fail-on-error       Stop on the first failed request in plain mode\n  -h, --help            Show command help"
+        "Omnix CLI\n\nUsage: omnix [--workspace PATH] [--plain [--fail-on-error]]\n       omnix tui [--workspace PATH] [--plain [--fail-on-error]]\n       omnix <command> [arguments]\n\nOptions:\n  -w, --workspace PATH  Project workspace (defaults to the current directory)\n  --plain               Use linear, unstyled output\n  --fail-on-error       Stop on the first failed request in plain mode\n  -h, --help            Show command help\n\nExample:\n  omnix tui --workspace \".\" --plain --fail-on-error"
     );
 }
 
@@ -1365,15 +1365,25 @@ fn parse_args(args: Vec<std::ffi::OsString>) -> io::Result<Option<NativeOptions>
             continue;
         }
         if arg == "--workspace" || arg == "-w" {
-            workspace = args.next().map(PathBuf::from).ok_or_else(|| {
-                io::Error::new(io::ErrorKind::InvalidInput, "--workspace requires a path")
-            })?;
+            workspace = args
+                .next()
+                .filter(|value| !value.is_empty())
+                .map(PathBuf::from)
+                .ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::InvalidInput, "--workspace requires a path")
+                })?;
             continue;
         }
         if let Some(value) = arg
             .to_str()
             .and_then(|arg| arg.strip_prefix("--workspace="))
         {
+            if value.is_empty() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "--workspace requires a path",
+                ));
+            }
             workspace = PathBuf::from(value);
             continue;
         }
@@ -2677,16 +2687,36 @@ mod tests {
     }
 
     #[test]
+    fn empty_workspace_values_require_a_path() {
+        let cases: Vec<Vec<std::ffi::OsString>> = vec![
+            vec!["--workspace=".into()],
+            vec!["--workspace".into(), "".into()],
+            vec!["-w".into(), "".into()],
+            vec!["--workspace".into()],
+            vec!["-w".into()],
+        ];
+        for args in cases {
+            let error = parse_args(args).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+            assert_eq!(error.to_string(), "--workspace requires a path");
+        }
+    }
+
+    #[test]
     fn workspace_path_with_spaces_is_accepted() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("omnix workspace");
         std::fs::create_dir(&path).unwrap();
 
-        let parsed = parse_args(vec!["--workspace".into(), path.clone().into_os_string()])
-            .unwrap()
-            .unwrap();
-
-        assert_eq!(parsed.workspace, path.canonicalize().unwrap());
+        let cases: Vec<Vec<std::ffi::OsString>> = vec![
+            vec!["--workspace".into(), path.clone().into_os_string()],
+            vec!["-w".into(), path.clone().into_os_string()],
+            vec![format!("--workspace={}", path.display()).into()],
+        ];
+        for args in cases {
+            let parsed = parse_args(args).unwrap().unwrap();
+            assert_eq!(parsed.workspace, path.canonicalize().unwrap());
+        }
     }
 
     #[test]
