@@ -324,6 +324,21 @@ class FakePhaseRunner:
             raise RuntimeError(msg)
 
 
+@pytest.mark.parametrize(
+    ("goal", "expected"),
+    [
+        pytest.param("  BUILD   a\n\nreading   list  ", "a reading list", id="multiline-build"),
+        pytest.param("Plan\t a   trip", "Plan a trip", id="ordinary-goal"),
+        pytest.param("Build   a\n\n" + "x" * 90, "a " + "x" * 78, id="truncate-after-cleaning"),
+        pytest.param(" \t\n ", "Omnix Build", id="whitespace-only"),
+    ],
+)
+def test_derive_project_name(tmp_path: Path, goal: str, expected: str) -> None:
+    orchestrator = AutonomousOrchestrator(StateManager(tmp_path))
+
+    assert orchestrator._derive_project_name(goal) == expected
+
+
 def test_full_build_lifecycle_repairs_and_finalizes(tmp_path: Path) -> None:
     sm = _initialized_state(tmp_path)
     runner = FakePhaseRunner(sm, qa_scores=[84, 91])
