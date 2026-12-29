@@ -104,6 +104,10 @@ def quality_command(
             typer.echo("\nTop Findings:")
             for finding in report.findings[:5]:
                 typer.echo(f"  - [{finding.severity.upper()}] {finding.title}")
+            omitted = len(report.findings) - 5
+            if omitted > 0:
+                noun = "finding" if omitted == 1 else "findings"
+                typer.echo(f"  {omitted} more {noun} in the saved report")
 
     except OmnixError as exc:
         typer.secho(str(exc), fg=typer.colors.RED, err=True)
