@@ -41,8 +41,11 @@ missing from `PATH` it adds ``Add /home/<user>/.local/bin to PATH to run `omnix`
 from any terminal.`` A shell that reports `omnix: command not found` can therefore
 still have a working install; only the command lookup is failing.
 
-First check the launcher directly, bypassing `PATH` (the default location is
-`~/.local/bin/omnix`):
+First check the launcher directly, bypassing `PATH`. The default location is
+`~/.local/bin/omnix`; an install that set `OMNIX_BIN_DIR` puts it in that directory
+instead, and the installer names it in its last line: `Omnix installed. Run
+<dir>/omnix.` If you installed that way, use that directory in place of `~/.local/bin`
+in every step below.
 
 ```sh
 ~/.local/bin/omnix --version
@@ -79,15 +82,19 @@ put the same `export` line in the login profile too, or make the profile source
 `~/.bashrc`:
 
 ```sh
-# Bash login shells: append to the profile Bash already reads
-f="$(ls ~/.bash_profile ~/.bash_login ~/.profile 2>/dev/null | head -n 1)"
-printf '\nexport PATH="$HOME/.local/bin:$PATH"\n' >> "${f:-$HOME/.bash_profile}"
+# Bash login shells: append to the first profile Bash can read
+f="$HOME/.bash_profile"
+for p in "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile"; do
+  if [ -r "$p" ]; then f="$p"; break; fi
+done
+printf '\nexport PATH="$HOME/.local/bin:$PATH"\n' >> "$f"
 ```
 
-The `ls` finds the first of the three files that exists — the same order Bash
-reads them in — and the `printf` appends to that one. A new `~/.bash_profile` is
-created only when none of the three is present, so an existing `~/.bash_login`
-or `~/.profile` keeps being read instead of being shadowed.
+The loop takes the first of the three files that exists and is readable, in the
+order Bash reads them, and the `printf` appends to that one. A new
+`~/.bash_profile` is created only when none of the three can be read, so an
+existing `~/.bash_login` or `~/.profile` keeps being read instead of being
+shadowed.
 
 Then open a new terminal and confirm the shell finds the launcher without a path:
 
