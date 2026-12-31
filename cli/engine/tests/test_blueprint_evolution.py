@@ -34,8 +34,12 @@ def test_evolve_blueprint_normalizes_assumptions() -> None:
     proposed = ProjectBlueprint(
         assumptions=["read   ONLY", "  ", "Fast startup"],
     )
+    existing_assumptions = list(existing.assumptions)
+    proposed_assumptions = list(proposed.assumptions)
 
     evolved = evolve_blueprint(existing, proposed)
 
     assert evolved.project_name == "Example"
     assert evolved.assumptions == ["Read only", "Offline", "Fast startup"]
+    assert existing.assumptions == existing_assumptions
+    assert proposed.assumptions == proposed_assumptions
