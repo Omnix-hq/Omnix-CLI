@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
 from typer.testing import CliRunner
 
 from omnix_cli.cli.main import app
@@ -104,3 +105,80 @@ def test_quality_command_displays_summary(tmp_path: Path) -> None:
     assert "Quality Summary: Test Project" in result.stdout
     assert "Quality Score:      92" in result.stdout
     assert "Status:             PASSED" in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("finding_count", "expected_notice"),
+    [
+        (5, None),
+        (6, "1 more finding in the saved report"),
+        (7, "2 more findings in the saved report"),
+    ],
+)
+def test_quality_command_reports_omitted_findings(
+    tmp_path: Path, finding_count: int, expected_notice: str | None
+) -> None:
+    """Saved reports show five findings plus an omitted count, read-only."""
+    from omnix_cli.schemas.qa import (
+        CoverageReport,
+        GapReport,
+        QAFinding,
+        QASeverity,
+        QualityReport,
+        RiskReport,
+    )
+
+    state_manager = StateManager(tmp_path)
+    state_manager.init_project(project_name="Test Project")
+    findings = [
+        QAFinding(
+            id=f"finding-{index}",
+            title=f"Finding {index}",
+            description=f"Description {index}",
+            severity=(
+                QASeverity.INFORMATIONAL if index == finding_count else QASeverity.LOW
+            ),
+            category="Consistency",
+            explanation=f"Explanation {index}",
+        )
+        for index in range(1, finding_count + 1)
+    ]
+    state_manager.save_qa_reports(
+        summary=QASummary(
+            project_name="Test Project",
+            version=1,
+            quality_score=92,
+            coverage_score=98,
+            gap_score=100,
+            risk_score=95,
+            critical_issues=0,
+            high_issues=0,
+            medium_issues=0,
+            low_issues=finding_count - 1,
+            status=QAStatus.PASSED,
+        ),
+        quality=QualityReport(
+            project_name="Test Project",
+            overall_score=92,
+            status=QAStatus.PASSED,
+            findings=findings,
+        ),
+        coverage=CoverageReport(project_name="Test Project"),
+        gap=GapReport(project_name="Test Project"),
+        risk=RiskReport(project_name="Test Project"),
+    )
+    report_path = state_manager.qa_dir / "quality_report.json"
+    saved_report = report_path.read_bytes()
+
+    result = runner.invoke(app, ["quality", "--workspace", str(tmp_path)])
+
+    assert result.exit_code == 0
+    for index in range(1, 6):
+        assert f"Finding {index}" in result.stdout
+    for index in range(6, finding_count + 1):
+        assert f"Finding {index}" not in result.stdout
+    if expected_notice is None:
+        assert "more finding" not in result.stdout
+    else:
+        assert expected_notice in result.stdout
+    assert report_path.read_bytes() == saved_report

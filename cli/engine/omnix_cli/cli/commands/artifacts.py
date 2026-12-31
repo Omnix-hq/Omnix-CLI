@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import shlex
+from datetime import datetime
 from pathlib import Path
 from typing import Annotated
 
@@ -11,6 +12,29 @@ import typer
 
 from omnix_cli.core.exceptions import OmnixError
 from omnix_cli.core.state_manager import StateManager
+
+
+def _format_generated_at(generated_at: datetime) -> str:
+    """Format a stored generation time without losing its UTC offset.
+
+    Offset-aware timestamps keep the offset they were saved with, so two
+    artifacts generated at the same wall-clock time in different timezones
+    stay distinguishable. Legacy records saved without an offset are
+    labelled as such instead of implying a timezone.
+    """
+
+    formatted = generated_at.strftime("%Y-%m-%d %H:%M:%S")
+    offset = generated_at.utcoffset()
+    if offset is None:
+        return f"{formatted} (timezone unspecified)"
+    total_seconds = int(offset.total_seconds())
+    sign = "+" if total_seconds >= 0 else "-"
+    hours, remainder = divmod(abs(total_seconds), 3600)
+    minutes, seconds = divmod(remainder, 60)
+    offset_label = f"UTC{sign}{hours:02d}:{minutes:02d}"
+    if seconds:
+        offset_label += f":{seconds:02d}"
+    return f"{formatted} {offset_label}"
 
 
 def artifacts_command(
@@ -106,7 +130,7 @@ def artifact_view_command(
         typer.echo(f"Agent:        {artifact.agent}")
         typer.echo(f"Type:         {artifact.artifact_type}")
         typer.echo(f"Version:      {artifact.version}")
-        typer.echo(f"Generated At: {artifact.generated_at.strftime('%Y-%m-%d %H:%M:%S')}")
+        typer.echo(f"Generated At: {_format_generated_at(artifact.generated_at)}")
         typer.echo(f"Description:  {artifact.description}")
         
         typer.secho("\nMetadata:", fg=typer.colors.YELLOW)

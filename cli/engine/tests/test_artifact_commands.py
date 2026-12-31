@@ -159,6 +159,46 @@ def test_artifact_view(tmp_path: Path) -> None:
     assert "export const Test" in result.stdout
 
 
+def test_artifact_view_distinguishes_same_wall_clock_at_different_offsets(
+    tmp_path: Path,
+) -> None:
+    state_manager = _initialized_project(tmp_path)
+    # Same wall-clock time, stored with two different UTC offsets.
+    plus_path = _write_artifact_record(state_manager, "art_plus", "2026-01-15T10:00:00+05:30")
+    minus_path = _write_artifact_record(state_manager, "art_minus", "2026-01-15T10:00:00-05:00")
+    saved_before = {path: path.read_bytes() for path in (plus_path, minus_path)}
+
+    generated_lines = []
+    for artifact_id in ("art_plus", "art_minus"):
+        result = runner.invoke(app, ["artifact", artifact_id, "-w", str(tmp_path)])
+        assert result.exit_code == 0
+        generated_lines.append(
+            next(line for line in result.stdout.splitlines() if line.startswith("Generated At:"))
+        )
+
+    assert generated_lines == [
+        "Generated At: 2026-01-15 10:00:00 UTC+05:30",
+        "Generated At: 2026-01-15 10:00:00 UTC-05:00",
+    ]
+    # Viewing must not rewrite the saved records.
+    for path, content in saved_before.items():
+        assert path.read_bytes() == content
+
+
+def test_artifact_view_labels_legacy_timestamp_without_offset(tmp_path: Path) -> None:
+    state_manager = _initialized_project(tmp_path)
+    # Older record saved before offsets were stored: no offset at all.
+    legacy_path = _write_artifact_record(state_manager, "art_legacy", "2026-01-15T10:00:00")
+    saved_before = legacy_path.read_bytes()
+
+    result = runner.invoke(app, ["artifact", "art_legacy", "-w", str(tmp_path)])
+
+    assert result.exit_code == 0
+    assert "Generated At: 2026-01-15 10:00:00 (timezone unspecified)" in result.stdout
+    # Viewing must not backfill an offset into the saved record.
+    assert legacy_path.read_bytes() == saved_before
+
+
 def test_artifact_view_not_found(tmp_path: Path) -> None:
     _initialized_project(tmp_path)
     result = runner.invoke(app, ["artifact", "missing", "-w", str(tmp_path)])
@@ -194,6 +234,34 @@ def _initialized_project(tmp_path: Path) -> StateManager:
     state_manager = StateManager(tmp_path)
     state_manager.init_project(project_name="Test")
     return state_manager
+
+
+def _write_artifact_record(
+    state_manager: StateManager, artifact_id: str, generated_at: str
+) -> Path:
+    """Write a saved artifact record exactly as stored on disk.
+
+    Writing the raw JSON (instead of ``save_artifact``) keeps the stored
+    ``generated_at`` string verbatim, so tests can prove viewing neither
+    normalises an offset nor backfills one into a legacy record.
+    """
+
+    record = {
+        "id": artifact_id,
+        "task_id": "task_001",
+        "agent": "frontend",
+        "title": "Test Artifact",
+        "description": "",
+        "artifact_type": ArtifactType.FRONTEND_COMPONENT.value,
+        "generated_at": generated_at,
+        "content": "some content",
+        "metadata": {},
+        "version": 1,
+    }
+    state_manager.artifacts_dir.mkdir(parents=True, exist_ok=True)
+    path = state_manager.artifacts_dir / f"{artifact_id}.json"
+    path.write_text(json.dumps(record), encoding="utf-8")
+    return path
 
 
 def _artifact(artifact_id: str) -> Artifact:
