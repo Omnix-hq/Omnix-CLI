@@ -43,6 +43,80 @@ Running the same command again upgrades the application runtime in place. The CL
 keeps project state in each workspace's `.project/` directory and credentials in the
 operating system keyring; installation does not modify either.
 
+### `omnix: command not found` after a successful install
+
+The installer always prints the launcher path it used, for example
+`Omnix installed. Run /home/<user>/.local/bin/omnix.`, and when that directory is
+missing from `PATH` it adds ``Add /home/<user>/.local/bin to PATH to run `omnix`
+from any terminal.`` A shell that reports `omnix: command not found` can therefore
+still have a working install; only the command lookup is failing.
+
+First check the launcher directly, bypassing `PATH`. The default location is
+`~/.local/bin/omnix`; an install that set `OMNIX_BIN_DIR` puts it in that directory
+instead, and the installer names it in its last line: `Omnix installed. Run
+<dir>/omnix.` If you installed that way, use that directory in place of `~/.local/bin`
+in every step below.
+
+```sh
+~/.local/bin/omnix --version
+```
+
+It prints the package version, for example `0.2.0`, when the install succeeded. If
+that also fails, reinstall with the steps above; the missing-`PATH` fix below does
+not apply.
+
+When the direct check works but a bare `omnix` does not, add the launcher directory
+to the current shell's `PATH`:
+
+```sh
+export PATH="$HOME/.local/bin:$PATH"
+omnix --version
+```
+
+That fix lasts only for the current shell. To make it persistent, add the same
+`export` line to the startup file your shell reads — run only the command for
+your shell, Bash or Zsh (create the file if it does not exist):
+
+```sh
+# Bash
+printf '\nexport PATH="$HOME/.local/bin:$PATH"\n' >> ~/.bashrc
+
+# Zsh
+printf '\nexport PATH="$HOME/.local/bin:$PATH"\n' >> ~/.zshrc
+```
+
+A Bash login shell — for example an `ssh` login session or a terminal configured
+to start one — reads the first of `~/.bash_profile`, `~/.bash_login` and
+`~/.profile` that exists, and may never load `~/.bashrc`. If that is your setup,
+put the same `export` line in the login profile too, or make the profile source
+`~/.bashrc`:
+
+```sh
+# Bash login shells: append to the first profile Bash can read
+f="$HOME/.bash_profile"
+for p in "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile"; do
+  if [ -r "$p" ]; then f="$p"; break; fi
+done
+printf '\nexport PATH="$HOME/.local/bin:$PATH"\n' >> "$f"
+```
+
+The loop takes the first of the three files that exists and is readable, in the
+order Bash reads them, and the `printf` appends to that one. A new
+`~/.bash_profile` is created only when none of the three can be read, so an
+existing `~/.bash_login` or `~/.profile` keeps being read instead of being
+shadowed.
+
+Then open a new terminal and confirm the shell finds the launcher without a path:
+
+```sh
+command -v omnix
+omnix --version
+```
+
+`command -v omnix` prints the launcher's full path, for example
+`/home/<user>/.local/bin/omnix`, and `omnix --version` prints the version. Both
+succeed exactly when the new shell picks up the startup file.
+
 ## Uninstall
 
 After installation, remove the CLI runtime and launcher with:
