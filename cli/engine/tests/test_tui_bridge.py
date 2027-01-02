@@ -109,6 +109,18 @@ def test_diff_rows_keeps_distinct_line_numbers_after_an_insertion() -> None:
     assert bridge_module._diff_rows(before, before) == ([], 0, 0)
 
 
+def test_diff_rows_line_numbers_when_adding_to_an_empty_file() -> None:
+    rows, added, removed = bridge_module._diff_rows("", "first\nsecond\n")
+
+    assert rows[0]["kind"] == "hunk"
+    assert rows[1:] == [
+        {"kind": "added", "new_line": 1, "text": "first"},
+        {"kind": "added", "new_line": 2, "text": "second"},
+    ]
+    assert (added, removed) == (2, 0)
+    assert bridge_module._diff_rows("", "") == ([], 0, 0)
+
+
 @pytest.mark.parametrize("message", ["--help", "--workspace", "--stop-preview", "-why?"])
 def test_chat_text_is_never_a_cli_option(tmp_path: Path, message: str) -> None:
     bridge = Bridge(tmp_path)
