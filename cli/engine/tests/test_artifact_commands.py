@@ -89,6 +89,45 @@ def test_artifacts_json_lists_every_artifact(tmp_path: Path) -> None:
     }
 
 
+def test_artifacts_json_stays_small_with_large_metadata(tmp_path: Path) -> None:
+    state_manager = _initialized_project(tmp_path)
+    summary = {
+        "id": "art_001",
+        "task_id": "task_001",
+        "agent": "frontend",
+        "title": "Test Artifact",
+        "artifact_type": ArtifactType.FRONTEND_COMPONENT,
+    }
+    state_manager.save_artifact(Artifact(**summary, content="small"))
+
+    small = runner.invoke(app, ["artifacts", "--json", "-w", str(tmp_path)])
+
+    content_marker = "CONTENT-MARKER-" + "x" * 100_000
+    metadata_marker = "METADATA-MARKER-" + "y" * 100_000
+    large_artifact = Artifact(
+        **summary,
+        content=content_marker,
+        metadata={"payload": metadata_marker},
+    )
+    state_manager.save_artifact(large_artifact)
+
+    large = runner.invoke(app, ["artifacts", "--json", "-w", str(tmp_path)])
+
+    assert small.exit_code == 0
+    assert large.exit_code == 0
+    assert json.loads(large.stdout) == json.loads(small.stdout)
+    assert len(large.stdout.encode()) == len(small.stdout.encode())
+    assert content_marker not in large.stdout
+    assert metadata_marker not in large.stdout
+    payload = json.loads(large.stdout)
+    assert len(payload) == 1
+    assert set(payload[0]) == {"id", "title", "task_id", "agent", "artifact_type"}
+    saved = state_manager.load_artifact("art_001")
+    assert saved is not None
+    assert saved.content == content_marker
+    assert saved.metadata == {"payload": metadata_marker}
+
+
 def test_artifacts_json_empty_workspace_prints_empty_array(tmp_path: Path) -> None:
     _initialized_project(tmp_path)
     result = runner.invoke(app, ["artifacts", "--json", "-w", str(tmp_path)])
