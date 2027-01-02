@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Annotated, Literal
 from urllib.parse import urlencode
@@ -100,7 +101,7 @@ def issues_command(
             suffix = f" · linked {links}" if links else ""
             summary = (
                 f"* [{issue.get('state')}] {issue.get('repository_full_name')} "
-                f"#{issue.get('issue_number')}: {issue.get('title')}{suffix}"
+                f"#{issue.get('issue_number')}: {_plain_text_title(issue.get('title'))}{suffix}"
             )
             typer.echo(summary)
             typer.echo(f"  Issue ID: {issue['id']}")
@@ -111,6 +112,39 @@ def issues_command(
     finally:
         if client is not None:
             client.close()
+
+
+# Issue titles come from an external repository, so a title must never be able
+# to drive the terminal: strip complete escape sequences (OSC hyperlinks and
+# titles, CSI colours/cursor moves, DCS/APC/PM/SOS strings, and their C1
+# equivalents) before removing any control bytes left behind.
+_ESCAPE_SEQUENCES = re.compile(
+    r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\|\Z)"  # OSC ... BEL / ST / end
+    r"|\x1b[PX^_][^\x1b]*(?:\x1b\\|\Z)"  # DCS / SOS / PM / APC ... ST / end
+    # CSI / remaining ESC / C1 CSI: complete, cut off at the end, or
+    # interrupted mid-string by a non-printable byte (the parameter bytes
+    # must not leak as text when no final byte ever arrives).
+    r"|\x1b\[[0-?]*[ -/]*(?:[@-~]|(?![ -~]))"
+    r"|\x1b[ -/]*(?:[@-~]|(?![ -~]))"  # e.g. charset selection
+    r"|\x9d[^\x07\x9c]*(?:\x07|\x9c|\Z)"  # C1 OSC
+    r"|[\x90\x98\x9e\x9f][^\x9c]*(?:\x9c|\Z)"  # C1 DCS / SOS / PM / APC
+    r"|\x9b[0-?]*[ -/]*(?:[@-~]|(?![ -~]))"  # C1 CSI
+)
+_WHITESPACE_CONTROLS = re.compile(r"\r\n|[\t\n\r\v\f\x85\u2028\u2029]")
+_CONTROL_CHARACTERS = re.compile(r"[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069\ufeff]")
+
+
+def _plain_text_title(title: object) -> str:
+    """Render an external issue title as one line of plain text.
+
+    Escape sequences and control characters are removed so they cannot
+    recolour, move, or overwrite the lines that follow, and line breaks
+    become spaces so the issue ID and URL stay on their own lines. Ordinary
+    Unicode text is kept readable.
+    """
+    text = _ESCAPE_SEQUENCES.sub("", str(title or ""))
+    text = _WHITESPACE_CONTROLS.sub(" ", text)
+    return _CONTROL_CHARACTERS.sub("", text).strip()
 
 
 def _is_repository(value: str | None) -> bool:

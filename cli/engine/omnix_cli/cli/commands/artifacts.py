@@ -42,6 +42,13 @@ def artifacts_command(
         bool,
         typer.Option("--json", help="Print the artifacts as a JSON array."),
     ] = False,
+    task_id: Annotated[
+        str | None,
+        typer.Option(
+            "--task-id",
+            help="Only list artifacts whose originating task ID matches exactly.",
+        ),
+    ] = None,
     workspace: Annotated[
         Path,
         typer.Option(
@@ -60,6 +67,10 @@ def artifacts_command(
     except OmnixError as exc:
         typer.secho(str(exc), fg=typer.colors.RED, err=True)
         raise typer.Exit(1) from exc
+
+    if task_id is not None:
+        # Exact match only: filtering for task-1 must not include task-10.
+        artifacts = [art for art in artifacts if art.task_id == task_id]
 
     if output_json:
         payload = [
@@ -84,7 +95,10 @@ def artifacts_command(
         )
 
     if not artifacts:
-        typer.echo("No readable artifacts found." if skipped else "No artifacts found.")
+        if task_id is not None:
+            typer.echo(f"No artifacts found for task '{task_id}'.")
+        else:
+            typer.echo("No readable artifacts found." if skipped else "No artifacts found.")
         return
 
     typer.echo(f"{'Artifact ID':<25} {'Title':<25} {'Task ID':<15} {'Agent':<12} {'Type'}")
@@ -97,6 +111,13 @@ def artifacts_command(
 
 def artifact_view_command(
     artifact_id: Annotated[str, typer.Argument(help="ID of the artifact to view.")],
+    metadata_only: Annotated[
+        bool,
+        typer.Option(
+            "--metadata-only",
+            help="Show only the artifact metadata, without its content.",
+        ),
+    ] = False,
     workspace: Annotated[
         Path,
         typer.Option(
@@ -129,6 +150,10 @@ def artifact_view_command(
         typer.echo(f"Task ID:      {artifact.task_id}")
         typer.echo(f"Agent:        {artifact.agent}")
         typer.echo(f"Type:         {artifact.artifact_type}")
+        if metadata_only:
+            # Confirm what produced the artifact without printing its payload.
+            typer.echo(f"Generated At: {_format_generated_at(artifact.generated_at)}")
+            return
         typer.echo(f"Version:      {artifact.version}")
         typer.echo(f"Generated At: {_format_generated_at(artifact.generated_at)}")
         typer.echo(f"Description:  {artifact.description}")
