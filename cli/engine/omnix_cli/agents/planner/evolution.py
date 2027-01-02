@@ -69,19 +69,16 @@ def evolve_task_plan(existing: TaskPlan, proposed: TaskPlan) -> TaskEvolutionOut
 
 
 def _merge_task(existing: TaskDefinition, proposed: TaskDefinition) -> TaskDefinition:
-    payload = existing.model_dump(mode="python")
-    payload.update(
-        {
-            "title": proposed.title,
-            "description": proposed.description or existing.description,
-            "assigned_agent": proposed.assigned_agent,
-            "priority": proposed.priority,
-            "status": _merge_status(existing.status, proposed.status),
-            "dependencies": proposed.dependencies or existing.dependencies,
-            "blueprint_reference": proposed.blueprint_reference,
-        }
-    )
-    return TaskDefinition.model_validate(payload)
+    updates: dict[str, object] = {
+        "assigned_agent": proposed.assigned_agent,
+        "priority": proposed.priority,
+        "status": _merge_status(existing.status, proposed.status),
+    }
+    if proposed.description.strip():
+        updates["description"] = proposed.description
+    if any(dep.strip() for dep in proposed.dependencies):
+        updates["dependencies"] = proposed.dependencies
+    return existing.model_copy(update=updates)
 
 
 def _merge_status(existing: TaskStatus, proposed: TaskStatus) -> TaskStatus:
@@ -91,9 +88,7 @@ def _merge_status(existing: TaskStatus, proposed: TaskStatus) -> TaskStatus:
 
 
 def _copy_task(task: TaskDefinition, **updates: object) -> TaskDefinition:
-    payload = task.model_dump(mode="python")
-    payload.update(updates)
-    return TaskDefinition.model_validate(payload)
+    return task.model_copy(update=updates)
 
 
 def _remap_dependencies(
@@ -121,8 +116,12 @@ def _next_task_id(used_ids: set[str]) -> str:
 
 
 def _task_key(task: TaskDefinition) -> str:
-    return _normalize_lookup(
-        f"{task.assigned_agent.value}|{task.blueprint_reference}|{task.title}"
+    return "|".join(
+        (
+            _normalize_lookup(task.assigned_agent.value),
+            _normalize_lookup(task.blueprint_reference),
+            _normalize_lookup(task.title),
+        )
     )
 
 

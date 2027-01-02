@@ -218,6 +218,230 @@ def test_task_evolution_preserves_existing_work_and_adds_new_tasks() -> None:
     assert outcome.task_plan.tasks[2].dependencies == ["task_001"]
 
 
+@pytest.mark.parametrize(
+    ("proposed_blueprint_reference", "proposed_title"),
+    [
+        ("  Contact Management  ", "  Create Contact API  "),
+        ("Contact   Management", "Create   Contact   API"),
+        ("  Contact   Management  ", "  Create   Contact   API  "),
+    ],
+)
+def test_task_evolution_matches_equivalent_whitespace_variants(
+    proposed_blueprint_reference: str,
+    proposed_title: str,
+) -> None:
+    existing = TaskPlan(
+        tasks=[
+            _task(
+                "task_001",
+                "Create Contact API",
+                TaskAssignedAgent.BACKEND,
+                priority=TaskPriority.HIGH,
+                status=TaskStatus.COMPLETED,
+                blueprint_reference="Contact Management",
+            )
+        ]
+    )
+    proposed = TaskPlan(
+        tasks=[
+            _task(
+                "task_010",
+                proposed_title,
+                TaskAssignedAgent.BACKEND,
+                priority=TaskPriority.CRITICAL,
+                blueprint_reference=proposed_blueprint_reference,
+            )
+        ]
+    )
+
+    outcome = evolve_task_plan(existing, proposed)
+
+    assert outcome.new_task_count == 0
+    assert outcome.updated_task_count == 1
+    assert len(outcome.task_plan.tasks) == 1
+    merged = outcome.task_plan.tasks[0]
+    assert merged.id == "task_001"
+    assert merged.blueprint_reference == "Contact Management"
+    assert merged.title == "Create Contact API"
+    assert merged.priority == TaskPriority.CRITICAL
+    assert merged.status == TaskStatus.COMPLETED
+
+
+def test_task_evolution_preserves_unstripped_existing_fields_and_ignores_blank_updates() -> None:
+    existing = TaskPlan.model_construct(
+        tasks=[
+            TaskDefinition.model_construct(
+                id="task_001",
+                title="  Create   Contact   API  ",
+                description="Keep this description.",
+                assigned_agent=TaskAssignedAgent.BACKEND,
+                priority=TaskPriority.HIGH,
+                status=TaskStatus.PENDING,
+                dependencies=["task_000"],
+                blueprint_reference="  Contact   Management  ",
+            )
+        ]
+    )
+    proposed = TaskPlan.model_construct(
+        tasks=[
+            TaskDefinition.model_construct(
+                id="task_010",
+                title="create contact api",
+                description="   ",
+                assigned_agent=TaskAssignedAgent.BACKEND,
+                priority=TaskPriority.HIGH,
+                status=TaskStatus.PENDING,
+                dependencies=["   "],
+                blueprint_reference="contact management",
+            )
+        ]
+    )
+
+    outcome = evolve_task_plan(existing, proposed)
+
+    assert outcome.new_task_count == 0
+    assert outcome.updated_task_count == 0
+    merged = outcome.task_plan.tasks[0]
+    assert merged.id == "task_001"
+    assert merged.blueprint_reference == "  Contact   Management  "
+    assert merged.title == "  Create   Contact   API  "
+    assert merged.description == "Keep this description."
+    assert merged.dependencies == ["task_000"]
+
+
+def test_task_evolution_preserves_original_whitespace_and_id_when_proposed_differs() -> None:
+    existing = TaskPlan(
+        tasks=[
+            TaskDefinition(
+                id="task_001",
+                title="Create   Contact   API",
+                description="Plan API work.",
+                assigned_agent=TaskAssignedAgent.BACKEND,
+                priority=TaskPriority.HIGH,
+                status=TaskStatus.COMPLETED,
+                blueprint_reference="Contact   Management",
+            )
+        ]
+    )
+    proposed = TaskPlan(
+        tasks=[
+            TaskDefinition(
+                id="task_010",
+                title="Create Contact API",
+                description="Plan API work.",
+                assigned_agent=TaskAssignedAgent.BACKEND,
+                priority=TaskPriority.HIGH,
+                status=TaskStatus.PENDING,
+                blueprint_reference="Contact Management",
+            )
+        ]
+    )
+
+    outcome = evolve_task_plan(existing, proposed)
+
+    assert outcome.new_task_count == 0
+    assert outcome.updated_task_count == 0
+    assert len(outcome.task_plan.tasks) == 1
+    merged = outcome.task_plan.tasks[0]
+    assert merged.id == "task_001"
+    assert merged.blueprint_reference == "Contact   Management"
+    assert merged.title == "Create   Contact   API"
+
+
+@pytest.mark.parametrize(
+    ("proposed_blueprint_reference", "proposed_title"),
+    [
+        ("  Contact Management  ", "Create Contact API"),
+        ("Contact Management", "  Create Contact API  "),
+        ("  Contact   Management  ", "  Create   Contact   API  "),
+    ],
+)
+def test_task_evolution_matches_unstripped_task_fields(
+    proposed_blueprint_reference: str,
+    proposed_title: str,
+) -> None:
+    existing = TaskPlan(
+        tasks=[
+            _task(
+                "task_001",
+                "Create Contact API",
+                TaskAssignedAgent.BACKEND,
+                priority=TaskPriority.HIGH,
+                status=TaskStatus.COMPLETED,
+                blueprint_reference="Contact Management",
+            )
+        ]
+    )
+    proposed = TaskPlan.model_construct(
+        tasks=[
+            TaskDefinition.model_construct(
+                id="task_010",
+                title=proposed_title,
+                description="Updated API plan.",
+                assigned_agent=TaskAssignedAgent.BACKEND,
+                priority=TaskPriority.CRITICAL,
+                status=TaskStatus.PENDING,
+                dependencies=[],
+                blueprint_reference=proposed_blueprint_reference,
+            )
+        ]
+    )
+
+    outcome = evolve_task_plan(existing, proposed)
+
+    assert outcome.new_task_count == 0
+    assert outcome.updated_task_count == 1
+    assert len(outcome.task_plan.tasks) == 1
+    merged = outcome.task_plan.tasks[0]
+    assert merged.id == "task_001"
+    assert merged.blueprint_reference == "Contact Management"
+    assert merged.title == "Create Contact API"
+    assert merged.priority == TaskPriority.CRITICAL
+    assert merged.status == TaskStatus.COMPLETED
+
+
+@pytest.mark.parametrize(
+    ("proposed_blueprint_reference", "proposed_title"),
+    [
+        ("ContactManagement", "Create Contact API"),
+        ("Contact Directory", "Create Contact API"),
+        ("Contact Management", "Create Contact UI"),
+    ],
+)
+def test_task_evolution_does_not_match_different_names(
+    proposed_blueprint_reference: str,
+    proposed_title: str,
+) -> None:
+    existing = TaskPlan(
+        tasks=[
+            _task(
+                "task_001",
+                "Create Contact API",
+                TaskAssignedAgent.BACKEND,
+                blueprint_reference="Contact Management",
+            )
+        ]
+    )
+    proposed = TaskPlan(
+        tasks=[
+            _task(
+                "task_010",
+                proposed_title,
+                TaskAssignedAgent.BACKEND,
+                blueprint_reference=proposed_blueprint_reference,
+            )
+        ]
+    )
+
+    outcome = evolve_task_plan(existing, proposed)
+
+    assert outcome.new_task_count == 1
+    assert outcome.updated_task_count == 0
+    assert [task.id for task in outcome.task_plan.tasks] == ["task_001", "task_010"]
+    assert outcome.task_plan.tasks[0].blueprint_reference == "Contact Management"
+    assert outcome.task_plan.tasks[0].title == "Create Contact API"
+
+
 def test_task_persistence_round_trips_tasks_json(tmp_path: Path) -> None:
     state_manager = StateManager(tmp_path)
     state_manager.init_project(project_name="CRM")
