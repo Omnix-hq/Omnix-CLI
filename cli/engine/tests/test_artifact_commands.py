@@ -275,6 +275,44 @@ def _artifact(artifact_id: str) -> Artifact:
     )
 
 
+def test_artifact_view_metadata_only_omits_content(tmp_path: Path) -> None:
+    state_manager = _initialized_project(tmp_path)
+    artifact = Artifact(
+        id="art_001",
+        task_id="task_001",
+        agent="frontend",
+        title="Test Artifact",
+        description="Detailed description",
+        artifact_type=ArtifactType.FRONTEND_COMPONENT,
+        content="UNIQUE-CONTENT-MARKER-208",
+        metadata={"key": "value"},
+    )
+    state_manager.save_artifact(artifact)
+    saved_path = state_manager.artifacts_dir / "art_001.json"
+    saved_before = saved_path.read_bytes()
+
+    result = runner.invoke(
+        app, ["artifact", "art_001", "--metadata-only", "-w", str(tmp_path)]
+    )
+
+    assert result.exit_code == 0
+    assert "Artifact: Test Artifact" in result.stdout
+    assert "ID:           art_001" in result.stdout
+    assert "Task ID:      task_001" in result.stdout
+    assert "Agent:        frontend" in result.stdout
+    assert "Type:         frontend_component" in result.stdout
+    assert "Generated At:" in result.stdout
+    assert "UNIQUE-CONTENT-MARKER-208" not in result.stdout
+    assert "Content:" not in result.stdout
+    # The metadata-only lookup leaves the saved artifact unchanged.
+    assert saved_path.read_bytes() == saved_before
+
+    # The default view still displays the content.
+    default = runner.invoke(app, ["artifact", "art_001", "-w", str(tmp_path)])
+    assert default.exit_code == 0
+    assert "Content:" in default.stdout
+    assert "UNIQUE-CONTENT-MARKER-208" in default.stdout
+    assert saved_path.read_bytes() == saved_before
 def _save_task_artifacts(state_manager: StateManager) -> None:
     for artifact_id, task_id in (
         ("art_one", "task-1"),

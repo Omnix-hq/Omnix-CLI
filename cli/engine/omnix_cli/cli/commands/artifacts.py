@@ -111,6 +111,13 @@ def artifacts_command(
 
 def artifact_view_command(
     artifact_id: Annotated[str, typer.Argument(help="ID of the artifact to view.")],
+    metadata_only: Annotated[
+        bool,
+        typer.Option(
+            "--metadata-only",
+            help="Show only the artifact metadata, without its content.",
+        ),
+    ] = False,
     workspace: Annotated[
         Path,
         typer.Option(
@@ -143,6 +150,10 @@ def artifact_view_command(
         typer.echo(f"Task ID:      {artifact.task_id}")
         typer.echo(f"Agent:        {artifact.agent}")
         typer.echo(f"Type:         {artifact.artifact_type}")
+        if metadata_only:
+            # Confirm what produced the artifact without printing its payload.
+            typer.echo(f"Generated At: {_format_generated_at(artifact.generated_at)}")
+            return
         typer.echo(f"Version:      {artifact.version}")
         typer.echo(f"Generated At: {_format_generated_at(artifact.generated_at)}")
         typer.echo(f"Description:  {artifact.description}")
