@@ -3,10 +3,15 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
 from typer.testing import CliRunner
 
+import omnix_cli.cli.commands.config as config_module
 from omnix_cli.cli.main import app
+from omnix_cli.core.settings import Settings
 from omnix_cli.core.state_manager import StateManager
+from omnix_cli.providers.base import BaseProvider
+from omnix_cli.providers.registry import ProviderRegistry
 from omnix_cli.schemas.models import ModelsConfig
 from omnix_cli.schemas.tasks import AgentRole
 
@@ -145,4 +150,60 @@ def test_reject_unknown_provider_without_partial_write(tmp_path: Path) -> None:
     assert result.exit_code == 1
     assert "Unknown provider 'opneai'" in result.stderr
     assert "openai" in result.stderr
+    assert path.read_bytes() == before
+
+
+class LocalProvider(BaseProvider):
+    @property
+    def provider_name(self) -> str:
+        return "local-lab"
+
+    async def generate(
+        self,
+        prompt: str,
+        system_prompt: str | None = None,
+        temperature: float = 0.2,
+    ) -> str:
+        self._validate_prompt(prompt)
+        return "local provider ready"
+
+
+def test_config_accepts_registered_custom_provider_alias(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    # Windows resolves the home directory via USERPROFILE, POSIX via HOME;
+    # set both so the fixture isolates the real home on every platform.
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    assert Path.home() == home
+
+    def build_registry(settings: Settings | None = None) -> ProviderRegistry:
+        registry = ProviderRegistry(settings=settings)
+        registry.register("local-lab", LocalProvider)
+        return registry
+
+    monkeypatch.setattr(config_module, "build_default_provider_registry", build_registry)
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    assert runner.invoke(app, ["init", "--workspace", str(workspace)]).exit_code == 0
+    args = ["config", "--workspace", str(workspace)]
+
+    result = runner.invoke(app, [*args, "--set", "master=Local-Lab:offline-model"])
+
+    assert result.exit_code == 0
+    path = workspace / ".project" / "models.json"
+    models = ModelsConfig.model_validate_json(path.read_text(encoding="utf-8"))
+    assert models.provider_for(AgentRole.MASTER) == "local-lab"
+    assert models.model_for(AgentRole.MASTER) == "offline-model"
+
+    before = path.read_bytes()
+    unknown = runner.invoke(app, [*args, "--set", "frontend=unknown-lab:bad"])
+
+    assert unknown.exit_code == 1
+    assert "Unknown provider 'unknown-lab'" in unknown.stderr
+    assert "local-lab" in unknown.stderr
     assert path.read_bytes() == before
